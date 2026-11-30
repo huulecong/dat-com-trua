@@ -344,7 +344,9 @@ function summaryView(){
   a.dishes.forEach((d,i)=>{ h+=`<li>${thumb(d.name,i)}<span class="nm">${esc(d.name)}<small class="num">${money(d.price)} · ${money(d.price*d.qty)}</small></span><span class="qty num">×${d.qty}</span></li>`; });
   h+=`</ul><div class="sec"><h2>Theo người</h2><span class="num">Đã thu ${money(a.paid)} / ${money(a.total)}</span></div>
     <div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Đã thu ${pct}%"><i style="width:${pct}%"></i></div><ul class="people" style="margin-top:12px">`;
-  for(const o of a.list.sort((x,y)=>(x.at||0)-(y.at||0))){
+  // Chưa xác nhận lên đầu: báo đã chuyển (chờ admin xác nhận) → chưa trả → đã nhận; cùng nhóm thì ai đặt trước đứng trước
+  const rank = o => o.paid ? 2 : o.paidClaim ? 0 : 1;
+  for(const o of a.list.sort((x,y)=>rank(x)-rank(y) || (x.at||0)-(y.at||0))){
     const chip = o.paid?`<span class="chip">Đã nhận</span>`:o.paidClaim?`<span class="chip wait">Báo đã chuyển</span>`:`<span class="chip no">Chưa trả</span>`;
     const nm=String(o.name||"Đồng nghiệp"), ini=nm.trim().split(/\s+/).pop().charAt(0).toUpperCase();
     h+=`<li class="person"><span class="av" aria-hidden="true">${esc(ini)}</span><b>${esc(nm)}</b><span class="r num"><b>${money(o.total)}</b></span>
@@ -446,7 +448,7 @@ function adminHome(){
       <div class="ctl-stats">
         <div><b class="num">${a.portions}</b><span>phần</span></div>
         <div><b class="num">${a.list.length}</b><span>người</span></div>
-        <div><b class="num">${money(a.total).replace(".000đ","k")}</b><span>tổng tiền</span></div>
+        <div><b class="num">${money(a.total).replace(".000đ","k")}</b><span>tiền</span></div>
         <div><b class="num">${S.menu.items.length}</b><span>món</span></div>
       </div>
       ${closeBox(si,st)}
@@ -473,8 +475,8 @@ function closeBox(si,st){
     <div class="cb-row"><input id="cDay" type="date" value="${esc(p.key)}" aria-label="Ngày chốt"><input id="cTime" type="time" value="${esc(p.hm)}" aria-label="Giờ chốt">
       <button class="btn small press" id="cSave" data-act="saveClose" disabled>Lưu</button></div>
     <div class="seg" role="group" aria-label="Trạng thái nhận đơn">
-      <button data-act="status" data-v="auto" aria-pressed="${st==="auto"}">Tự chốt theo giờ</button>
-      <button data-act="status" data-v="open" aria-pressed="${st==="open"}">Mở thêm giờ</button>
+      <button data-act="status" data-v="auto" aria-pressed="${st==="auto"}">Tự chốt</button>
+      <button data-act="status" data-v="open" aria-pressed="${st==="open"}">Mở thêm</button>
       <button data-act="status" data-v="closed" aria-pressed="${st==="closed"}">Chốt ngay</button></div>
   </div>`;
 }
@@ -483,7 +485,7 @@ function closeInput(){ const d=$("#cDay")?.value, t=($("#cTime")?.value||"").sli
 async function saveClose(){
   const ms=closeInput(); if(!S.menu || !ms){ toast("Chọn ngày và giờ chốt"); return; }
   if(ms<=Date.now() && !confirm(`${timeLabel(ms)} đã qua, lưu là chốt đơn luôn. Tiếp tục?`)) return;
-  // Lưu giờ chốt thì chuyển về "Tự chốt theo giờ" để giờ mới có hiệu lực
+  // Lưu giờ chốt thì chuyển về "Tự chốt" để giờ mới có hiệu lực
   await setDoc(doc(fs,"menus",dayKey()),{closeAt:ms,status:"auto"},{merge:true});
   toast(`Đã lưu giờ chốt: ${timeLabel(ms)}`);
 }

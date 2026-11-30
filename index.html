@@ -138,6 +138,10 @@ details.photos img{display:block;width:100%;height:auto;border-radius:var(--r-sm
 /* ===== Forms ===== */
 label.field{display:block;font-size:13px;font-weight:600;color:var(--muted);margin:16px 0 6px}
 input[type=text],input[type=number],input[type=time],input[type=date],input[type=datetime-local],select,textarea{width:100%;background:var(--bg);border:1.5px solid var(--line);border-radius:var(--r-sm);padding:12px 14px;outline:none;font-size:16px;transition:border-color .15s,background .15s}
+/* Ô nhập trong lưới/flex không được ép rộng hơn cột (Safari iOS hay làm ô ngày/giờ tràn) */
+input,select,textarea{min-width:0;max-width:100%}
+@supports (-webkit-touch-callout:none){input[type=date],input[type=time],input[type=datetime-local]{-webkit-appearance:none;appearance:none;display:block;min-height:48px;text-align:left}}
+input::-webkit-date-and-time-value{text-align:left}
 input:focus,select:focus,textarea:focus{border-color:var(--brand);background:var(--card)}
 input:disabled,textarea:disabled{opacity:.6}
 textarea{resize:vertical;min-height:70px}
@@ -249,17 +253,33 @@ textarea{resize:vertical;min-height:70px}
 .pill i{width:8px;height:8px;border-radius:50%;background:currentColor}
 .pill.on{background:var(--ok-tint);color:var(--ok)}
 .ctl-stats{display:grid;grid-template-columns:repeat(4,1fr);margin:16px 0 12px;background:var(--bg);border-radius:var(--r-sm)}
-.ctl-stats div{padding:10px 6px;text-align:center}
+.ctl-stats div{padding:10px 2px;text-align:center;min-width:0}
 .ctl-stats div+div{border-left:1px solid var(--line)}
 .ctl-stats b{display:block;font-size:18px;font-weight:800;line-height:1.2}
-.ctl-stats span{font-size:12px;color:var(--muted);font-weight:600}
+.ctl-stats span{font-size:12px;color:var(--muted);font-weight:600;white-space:nowrap}
 .ctl-time{font-size:13px;font-weight:600;color:var(--muted)}
 .close-box{border:1.5px solid var(--line);border-radius:var(--r-sm);padding:12px}
 .cb-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .cb-head b{font-size:15px}
-.cb-row{display:grid;grid-template-columns:1.4fr 1fr auto;gap:8px;margin-bottom:10px}
+.cb-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto;gap:8px;margin-bottom:10px}
 .cb-row input{padding:10px 12px}
 .cb-row .btn{padding:0 18px}
+.close-box .seg button{white-space:nowrap;padding:9px 4px}
+.ctl-top>div{min-width:0}
+/* Màn hẹp: ngày + giờ một hàng, nút Lưu xuống dưới full ngang */
+@media (max-width:430px){
+  .cb-row{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+  .cb-row .btn{grid-column:1/-1;padding:10px}
+  .ctl{padding:16px 12px 12px}
+  .close-box{padding:10px}
+  .ctl-top h2,.ed-head h2{font-size:20px}
+  .edit-row,.ed-cols{grid-template-columns:minmax(0,1fr) 92px 36px;gap:6px}
+}
+@media (max-width:350px){
+  .ctl-stats b{font-size:16px}
+  .close-box .seg button{font-size:12px}
+  .cb-row{grid-template-columns:1fr}
+}
 .ctl-time.urgent{color:var(--danger)}
 .ctl-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .empty-ctl{text-align:center;padding:26px 16px}
@@ -343,7 +363,7 @@ body.typing .ed-bar{bottom:12px}
 </style>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" integrity="sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script src="boot.js?v=10"></script>
-<script type="module" src="app.js?v=22"></script>
+<script type="module" src="app.js?v=24"></script>
 </head>
 <body>
 <header class="appbar">
