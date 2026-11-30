@@ -36,15 +36,29 @@ service cloud.firestore {
       return exists(p) ? get(p).data.get('deadlineMin', 630) : 630;
     }
 
-    // Còn nhận đơn ngày {day} không: chỉ ngày hôm nay, đã có menu, chưa chốt
+    // Ngày đang nhận đơn do admin chọn (config/current.day). Chưa có thì là hôm nay.
+    function isActiveDay(day) {
+      let p = /databases/$(database)/documents/config/current;
+      return exists(p) ? get(p).data.get('day', '') == day : day == vnToday();
+    }
+    // Giờ chốt: closeAt (mili giây) admin chọn khi đăng menu.
+    // Menu cũ chưa có closeAt: chốt theo giờ mặc định của chính ngày hôm nay.
+    function beforeClose(day, menu) {
+      let t = vnTime();
+      return menu.get('closeAt', 0) > 0
+        ? request.time.toMillis() < menu.get('closeAt', 0)
+        : (day == vnToday() && t.hours() * 60 + t.minutes() < deadlineMin());
+    }
+    function menuOpen(day, menu) {
+      return menu.get('status', 'auto') == 'open'
+        || (menu.get('status', 'auto') == 'auto' && beforeClose(day, menu));
+    }
+    // Còn nhận đơn ngày {day} không: đúng ngày đang nhận đơn, đã có menu, chưa chốt
     function orderOpen(day) {
       let menuPath = /databases/$(database)/documents/menus/$(day);
-      let t = vnTime();
-      return day == vnToday()
+      return isActiveDay(day)
         && exists(menuPath)
-        && (get(menuPath).data.get('status', 'auto') == 'open'
-            || (get(menuPath).data.get('status', 'auto') == 'auto'
-                && t.hours() * 60 + t.minutes() < deadlineMin()));
+        && menuOpen(day, get(menuPath).data);
     }
 
     // ---------- Collections ----------

@@ -34,6 +34,18 @@ async function copy(text){
   ta.remove();
 }
 const parseHM = s => { const m=/^(\d{1,2}):(\d{2})$/.exec(s||""); return m ? (+m[1])*60+(+m[2]) : 630; };
+/* Ngày (YYYY-MM-DD) và giờ theo giờ Việt Nam (UTC+7, không đổi giờ mùa hè) */
+const isDayKey = k => /^\d{4}-\d{2}-\d{2}$/.test(k||"");
+const pad2 = n => String(n).padStart(2,"0");
+function addDays(key,n){ const [y,m,d]=key.split("-").map(Number), t=new Date(Date.UTC(y,m-1,d+n)); return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth()+1)}-${pad2(t.getUTCDate())}`; }
+function vnMs(key,hm){ const [y,m,d]=key.split("-").map(Number), mins=parseHM(hm); return Date.UTC(y,m-1,d,Math.floor(mins/60),mins%60)-7*36e5; }
+function vnParts(ms){ const t=new Date(ms+7*36e5); return { key:`${t.getUTCFullYear()}-${pad2(t.getUTCMonth()+1)}-${pad2(t.getUTCDate())}`, hm:`${pad2(t.getUTCHours())}:${pad2(t.getUTCMinutes())}` }; }
+const ddmm = key => `${key.slice(8,10)}/${key.slice(5,7)}`;
+// "hôm nay" / "ngày mai" / "ngày 03/12" so với hôm nay thật
+function dayWord(key){ const t=vnNow().key; return key===t?"hôm nay":key===addDays(t,1)?"ngày mai":key===addDays(t,-1)?"hôm qua":`ngày ${ddmm(key)}`; }
+const cap = s => s.charAt(0).toUpperCase()+s.slice(1);
+// "10:30" nếu là hôm nay, "10:30 ngày mai", "10:30 ngày 03/12"
+function timeLabel(ms){ const p=vnParts(ms), w=dayWord(p.key); return w==="hôm nay"?p.hm:`${p.hm} ${w}`; }
 const uidShort = () => Math.random().toString(36).slice(2,8);
 
 /* VietQR (chuẩn NAPAS / EMVCo) */
@@ -98,60 +110,70 @@ const skeleton = () => `${S.slow?`<p class="note lock"><span aria-hidden="true">
 
 /* ---------- state ---------- */
 const S = {
-  today: vnNow(), tab:"order", authUser:null, authReady:false,
+  today: vnNow(), day:null, tab:"order", authUser:null, authReady:false,
   uid:null, myName:"", isAdmin:false,
   settings:null, menu:null, orders:{}, users:{}, loaded:{menu:false,orders:false},
   images:null, imagesDay:null, imagesLoading:false,
   cart:{}, note:"", cartDirty:false,
-  draft:null, draftDirty:false, imgDraft:null, setDraft:null, setDirty:false, busy:false
+  draft:null, editing:false, imgDraft:null, setDraft:null, setDirty:false, busy:false
 };
-const dayKey = () => S.today.key;
-// Đơn hôm nay: days/{ngày}/orders/{uid} — chỉ tải đơn của ngày hôm nay, không tải lịch sử
+/* Ngày đang nhận đơn do admin chọn (config/current.day), KHÔNG tự đổi khi qua ngày mới:
+   menu cũ vẫn hiện cho tới khi admin đăng menu ngày khác hoặc xoá menu. */
+const defaultDay = () => { const d=lsGet("activeDay"); return isDayKey(d) ? d : vnNow().key; };
+const dayKey = () => S.day || (S.day=defaultDay());
+// Đơn theo ngày: days/{ngày}/orders/{uid} — chỉ tải đơn của ngày đang nhận đơn, không tải lịch sử
 const orderRef = uid => doc(fs,"days",dayKey(),"orders",uid);
-const myDay = () => S.orders[S.uid] || null;
-const deadlineMins = () => parseHM(S.settings?.deadline || "10:30");
+// Giờ chốt của menu (admin chọn ngày + giờ). Menu cũ chưa có closeAt thì lấy giờ chốt mặc định của ngày đó.
+const closeAt = () => +S.menu?.closeAt || vnMs(dayKey(), S.settings?.deadline || "10:30");
 function isLocked(){
   const st=S.menu?.status||"auto";
   if(st==="open") return false;
   if(st==="closed") return true;
-  return vnNow().mins >= deadlineMins();
+  return Date.now() >= closeAt();
 }
-function todayOrders(){
-  // Tên món và giá lấy theo menu (không tin số liệu người dùng tự ghi), tổng tiền tính lại
-  const byId=Object.fromEntries((S.menu?.items||[]).map(i=>[i.id,i])), list=[];
-  for(const [uid,x] of Object.entries(S.orders)){
-    if(!Array.isArray(x?.items) || !x.items.length) continue;
-    const items=x.items.map(i=>{ const m=byId[i.id]; const qty=Math.max(0,Math.round(+i.qty||0)); return m?{id:i.id,name:m.name,price:m.price,qty}:{id:i.id,name:String(i.name||""),price:+i.price||0,qty}; }).filter(i=>i.qty>0);
-    if(!items.length) continue;
-    list.push({...x,uid,items,total:items.reduce((a,i)=>a+i.qty*i.price,0)});
-  }
-  return list;
+// Tên món và giá lấy theo menu (không tin số liệu người dùng tự ghi), tổng tiền tính lại.
+// Món không còn trong menu (admin đã bỏ / đổi sang menu khác) thì không tính.
+function normOrder(uid,x){
+  if(!Array.isArray(x?.items)) return null;
+  const byId=Object.fromEntries((S.menu?.items||[]).map(i=>[i.id,i]));
+  const items=x.items.map(i=>{ const m=byId[i.id]; const qty=Math.max(0,Math.round(+i.qty||0)); return m?{id:i.id,name:m.name,price:m.price,qty}:null; }).filter(i=>i&&i.qty>0);
+  if(!items.length) return null;
+  return {...x,uid,items,total:items.reduce((a,i)=>a+i.qty*i.price,0)};
 }
+const myDay = () => normOrder(S.uid,S.orders[S.uid]);
+const todayOrders = () => Object.entries(S.orders).map(([uid,x])=>normOrder(uid,x)).filter(Boolean);
 
 /* ---------- header ---------- */
 const firstName = () => (S.myName||"").trim().split(/\s+/).pop() || "bạn";
-const dateLabel = () => { const t=S.today, wd=new Date(Date.UTC(t.y,t.m-1,t.d)).getUTCDay(); return `${WEEKDAYS[wd]}, ${String(t.d).padStart(2,"0")}/${String(t.m).padStart(2,"0")}`; };
+const dateLabel = (key=dayKey()) => { const [y,m,d]=key.split("-").map(Number), wd=new Date(Date.UTC(y,m-1,d)).getUTCDay(); return `${WEEKDAYS[wd]}, ${ddmm(key)}`; };
 function greeting(){ const h=Math.floor(vnNow().mins/60); return h<11?"Chào buổi sáng":h<14?"Chào buổi trưa":h<18?"Chào buổi chiều":"Chào buổi tối"; }
 function renderHeader(){
   $("#helloSub").textContent = S.authUser ? `${greeting()} 👋` : "BonBon";
   $("#whoName").textContent = S.authUser ? firstName() : "Cơm trưa";
   $("#signOut").textContent = firstName().charAt(0).toUpperCase();
   $("#bellDot").hidden = !(["default","ios-install"].includes(pushState()) || S.pushErr);
-  const clock=$("#clock"), txt=$("#clockText"), dl=S.settings?.deadline||"10:30";
+  const clock=$("#clock"), txt=$("#clockText");
   if(!clock || !txt) return;
   const set=(cls,text)=>{ clock.className="status"+(cls?" "+cls:""); txt.textContent=text; };
-  if(!S.menu) return set("","Chưa có menu");
-  if(isLocked()) return set("",`Đã chốt lúc ${dl}`);
-  const left=deadlineMins()-vnNow().mins;
-  if((S.menu.status||"auto")==="open" && left<=0) return set("open","Đang mở thêm giờ");
+  const i=statusInfo(); set(i.cls,i.text);
+}
+// Trạng thái nhận đơn: dùng ở thẻ hero (tab Chọn món) và bảng điều khiển (tab Quản lý)
+function statusInfo(){
+  if(!S.menu) return {cls:"",text:"Chưa có menu",open:false};
+  const st=S.menu.status||"auto", dl=timeLabel(closeAt());
+  if(isLocked()) return {cls:"",text:st==="closed"?"Đã chốt đơn":`Đã chốt lúc ${dl}`,open:false};
+  const left=Math.ceil((closeAt()-Date.now())/60000);
+  if(st==="open" && left<=0) return {cls:"open",text:"Đang mở thêm giờ",open:true};
+  if(left>=24*60) return {cls:"open",text:`Chốt lúc ${dl}`,open:true};
   const h=Math.floor(left/60), m=left%60;
-  set(left<=15?"open urgent":"open",`Còn ${h?h+"g ":""}${m} phút · chốt ${dl}`);
+  return {cls:left<=15?"open urgent":"open",text:`Còn ${h?h+"g ":""}${m} phút · chốt ${dl}`,open:true};
 }
 setInterval(()=>{
   const n=vnNow();
-  if(n.key!==S.today.key){ S.today=n; S.cart={}; S.note=""; S.cartDirty=false; S.draftDirty=false; S.imgDraft=null; if(S.authUser) subscribeDay(); }
+  // Qua ngày mới: chỉ đổi nhãn "hôm nay / ngày mai", KHÔNG xoá menu đang có (admin tự đăng menu mới hoặc xoá)
+  const newDay=n.key!==S.today.key; S.today=n;
   const was=S._locked; S._locked=isLocked(); renderHeader();
-  if(was!==S._locked && S.tab==="order") safeRender();
+  if(newDay || (was!==S._locked && S.tab==="order")) safeRender();
 },30000);
 
 /* ---------- render plumbing ---------- */
@@ -205,18 +227,18 @@ function orderView(){
     <p class="hero-k">${esc(dateLabel())}</p><h1>${title}</h1>
     <span class="status" id="clock"><span class="dot"></span><span id="clockText"></span></span></section>`;
   if(!S.menu || !(S.menu.items||[]).length){
-    return hero(`Menu hôm nay đang được chuẩn bị`,"⏳")
-      + `<div class="empty"><div class="art">🍳</div><h3>Chưa có menu</h3><p>${S.isAdmin?"Đăng menu để mọi người bắt đầu chọn món.":"Có menu là trang này tự cập nhật, không cần tải lại."}</p>${S.isAdmin?`<button class="btn press" data-act="goAdmin">Đăng menu hôm nay</button>`:""}</div>${notifyPanel()}`;
+    return hero(`Menu đang được chuẩn bị`,"⏳")
+      + `<div class="empty"><div class="art">🍳</div><h3>Chưa có menu</h3><p>${S.isAdmin?"Đăng menu để mọi người bắt đầu chọn món.":"Có menu là trang này tự cập nhật, không cần tải lại."}</p>${S.isAdmin?`<button class="btn press" data-act="goAdmin">Đăng menu</button>`:""}</div>${notifyPanel()}`;
   }
   const locked=isLocked() && !S.isAdmin;
   if(!S.cartDirty){ S.cart={}; (saved?.items||[]).forEach(i=>S.cart[i.id]=i.qty); S.note=saved?.note||""; }
-  let h=hero(saved?.items?.length ? `Ngon miệng nhé, ${esc(firstName())}!` : `Hôm nay ăn gì, ${esc(firstName())}?`, saved?.items?.length?"😋":"🍱");
+  let h=hero(saved?.items?.length ? `Ngon miệng nhé, ${esc(firstName())}!` : `${cap(dayWord(dayKey()))} ăn gì, ${esc(firstName())}?`, saved?.items?.length?"😋":"🍱");
   if(S.menu.note) h+=`<p class="note"><span aria-hidden="true">📣</span><span>${esc(S.menu.note)}</span></p>`;
   if(locked) h+=`<p class="note lock"><span aria-hidden="true">🔒</span><span>Đã chốt đơn. Muốn đổi món thì nhắn admin.</span></p>`;
   h+=notifyPanel();
   if(saved && saved.items?.length) h+=ticketView(saved);
   const imgCount=S.menu.imageCount ?? (S.menu.images||[]).length;
-  h+=`<div class="sec"><h2>${saved?"Đổi món":"Menu hôm nay"}</h2><span>${S.menu.items.length} món</span></div>`;
+  h+=`<div class="sec"><h2>${saved?"Đổi món":`Menu ${esc(dayWord(dayKey()))}`}</h2><span>${S.menu.items.length} món</span></div>`;
   h+=`<ul class="menu">`;
   S.menu.items.forEach((it,idx)=>{
     const q=S.cart[it.id]||0;
@@ -332,7 +354,7 @@ function summaryView(){
   }
   return h+`</ul>`;
 }
-/* ---------- nhắc qua email (admin) ---------- */
+/* ---------- ai chưa đặt (admin) ---------- */
 function people(){
   // Người đã đăng nhập (users, chỉ admin đọc được), bỏ admin đang dùng
   const m={};
@@ -344,33 +366,20 @@ function remindTargets(who){
   const all=people(), done=new Set(todayOrders().map(o=>o.uid));
   return who==="all" ? all : all.filter(p=>!done.has(p.uid));
 }
-function openGmail(list){
-  if(!list.length){ toast("Không có ai để gửi"); return; }
-  const t=S.today, dd=`${String(t.d).padStart(2,"0")}/${String(t.m).padStart(2,"0")}`;
-  const su=`Nhắc đặt cơm trưa ${dd}`;
-  const body=`Chào mọi người,\n\nMenu cơm trưa hôm nay có rồi. Ai chưa chọn món thì vào chọn trước ${S.settings?.deadline||"10:30"} nhé:\n${location.origin+location.pathname}\n\nCảm ơn mọi người.`;
-  const q=new URLSearchParams({view:"cm",fs:"1",bcc:list.map(x=>x.email).join(","),su,body,authuser:S.authUser?.email||""});
-  window.open(`https://mail.google.com/mail/?${q}`,"_blank","noopener");
-}
 function remindPanel(){
   if(!S.isAdmin || !S.menu) return "";
   const all=people(), todo=remindTargets("todo");
-  if(!all.length) return `<section class="remind"><span class="ic">✉️</span><div class="body"><p class="hint" style="margin:0">Chưa có email nào. Mọi người cần đăng nhập vào app ít nhất một lần thì mới gửi nhắc được.</p></div></section>`;
+  if(!all.length) return `<section class="remind"><span class="ic">👥</span><div class="body"><p class="hint" style="margin:0">Chưa có ai trong danh sách. Mọi người cần đăng nhập vào app ít nhất một lần.</p></div></section>`;
   const names=todo.slice(0,6).map(p=>esc(p.name.split(" ").slice(-1)[0])).join(", ")+(todo.length>6?` và ${todo.length-6} người khác`:"");
   return `<section class="remind"><span class="ic">${todo.length?"⏰":"🎉"}</span><div class="body">
     <p class="r-title">${todo.length?`${todo.length} người chưa đặt`:"Mọi người đều đã đặt"}<span> / ${all.length}</span></p>
     ${todo.length?`<p class="hint">${names}</p>`:`<p class="hint">Không cần nhắc nữa.</p>`}
-    <div class="row">
-      ${todo.length&&PUSH_WORKER_URL?`<button class="btn small press" data-act="pushRemind">🔔 Nhắc bằng thông báo</button>`:""}
-      ${todo.length?`<button class="btn small ${PUSH_WORKER_URL?"ghost ":""}press" data-act="mailRemind" data-who="todo">Gửi email nhắc</button>`:""}
-      <button class="btn ghost small press" data-act="mailRemind" data-who="all">Gửi tất cả</button>
-      <button class="link" data-act="copyEmails" data-who="${todo.length?"todo":"all"}">Chép email</button>
-    </div></div>
+    ${todo.length&&PUSH_WORKER_URL?`<div class="row"><button class="btn small press" data-act="pushRemind">🔔 Nhắc bằng thông báo</button></div>`:""}</div>
   </section>`;
 }
 function storeMessage(){
-  const a=aggregate(), t=S.today;
-  let s=`Chào quán, văn phòng đặt cơm trưa ngày ${String(t.d).padStart(2,"0")}/${String(t.m).padStart(2,"0")}:\n`;
+  const a=aggregate();
+  let s=`Chào quán, văn phòng đặt cơm trưa ngày ${ddmm(dayKey())}:\n`;
   for(const d of a.dishes) s+=`- ${d.name}: ${d.qty} phần\n`;
   s+=`Tổng cộng: ${a.portions} phần (${money(a.total)}).`;
   const notes=a.list.filter(o=>o.note).map(o=>`- ${o.items.map(i=>`${i.qty} ${i.name}`).join(", ")}: ${o.note}`);
@@ -405,49 +414,177 @@ async function downloadCsv(){
   XLSX.utils.book_append_sheet(wb, ws, "Đặt cơm");
   XLSX.writeFile(wb, `dat-com-${dayKey()}.xlsx`);
 }
-const remindMessage = () => `Menu cơm trưa hôm nay có rồi, mọi người chọn món trước ${S.settings?.deadline||"10:30"} nhé:\n${location.origin+location.pathname}`;
+/* Tin nhắc: admin tự soạn mẫu (config/remind), các biến {…} tự điền theo menu đang nhận đơn */
+const REMIND_DEFAULT = "Menu cơm trưa {ngay} có rồi, mọi người chọn món trước {gio} nhé:\n{link}";
+const REMIND_VARS = [["{ngay}","ngày"],["{thu}","thứ"],["{gio}","giờ chốt"],["{menu}","danh sách món"],["{link}","link app"]];
+function fillRemind(tpl){
+  const day=dayKey(), v={
+    "{ngay}":`${dayWord(day)} (${ddmm(day)})`, "{thu}":dateLabel(day), "{gio}":timeLabel(closeAt()),
+    "{menu}":(S.menu?.items||[]).map(i=>`- ${i.name}: ${money(i.price)}`).join("\n"),
+    "{link}":location.origin+location.pathname
+  };
+  return String(tpl||REMIND_DEFAULT).replace(/\{(ngay|thu|gio|menu|link)\}/g,m=>v[m]);
+}
+const remindTpl = () => S.remindTpl || REMIND_DEFAULT;
+const remindMessage = () => fillRemind(remindTpl());
 
 /* ---------- admin tab ---------- */
 function adminView(){
   if(!S.isAdmin) return `<p class="hint">Chỉ admin mới vào được mục này.</p>`;
-  if(!S.draftDirty) S.draft={ items:(S.menu?.items||[]).map(i=>({...i})), note:S.menu?.note||"" };
-  // imgDraft=null nghĩa là chưa đụng tới ảnh: hiện ảnh đang có, khi đăng menu không ghi lại ảnh
+  if(!S.loaded.menu) return skeleton();
   if(S.menu && !currentImages()) loadImages();
-  const shownImgs=S.imgDraft ?? currentImages() ?? [];
-  if(!S.setDirty) S.setDraft={ bankBin:S.settings?.bankBin||"", accountNo:S.settings?.accountNo||"", accountName:S.settings?.accountName||"", deadline:S.settings?.deadline||"10:30" };
-  const d=S.draft, st=S.menu?.status||"auto", sd=S.setDraft;
-  let h=`<div class="sec"><h2>Menu hôm nay</h2><span>${esc(dateLabel())}</span></div>`;
-  h+=`<div class="card"><label class="field" for="menuText">Dán menu dạng chữ (mỗi món một dòng, có giá)</label><textarea id="menuText" placeholder="Cơm gà xối mỡ 35k&#10;Cơm sườn bì chả 40.000&#10;Bún bò 45k"></textarea>
-    <div class="row" style="margin-top:10px"><button class="btn ghost small press" data-act="parse">✨ Đọc menu</button></div>
-    <div class="drop"><label class="btn ghost small" for="imgIn" style="cursor:pointer">📷 Đính kèm ảnh menu</label><input id="imgIn" class="sr" type="file" accept="image/*" multiple>
-    <div class="thumbs">${imgsHtml(shownImgs,"Ảnh")}</div>
-    ${shownImgs.length?`<button class="link" data-act="clearImgs">Xoá ảnh</button>`:""}</div></div>`;
-  h+=`<div class="sec"><h2>Danh sách món</h2><span>${d.items.length} món</span></div><div class="card">`;
-  if(!d.items.length) h+=`<p class="hint">Chưa có món nào. Đọc menu ở trên hoặc thêm tay.</p>`;
-  d.items.forEach((it,i)=>{ h+=`<div class="edit-row" data-i="${i}"><input type="text" data-f="name" value="${esc(it.name)}" placeholder="Tên món" aria-label="Tên món"><input type="number" data-f="price" value="${esc(it.price)}" min="0" step="1000" placeholder="Giá" aria-label="Giá"><button class="icon-btn" data-act="delRow" aria-label="Xoá món">×</button></div>`; });
-  h+=`<button class="link" data-act="addRow">+ Thêm món</button>`;
-  h+=`<label class="field" for="menuNote">Lời nhắn kèm menu (không bắt buộc)</label><input type="text" id="menuNote" value="${esc(d.note)}" placeholder="Hôm nay quán có thêm canh chua miễn phí">`;
-  h+=`<div class="row" style="margin-top:16px"><button class="btn press" data-act="publishMenu" ${S.busy?"disabled":""}>🚀 ${S.menu?"Cập nhật menu":"Đăng menu"}</button>${S.menu?`<button class="btn ghost press" data-act="copyRemind">Chép tin nhắc</button>`:""}</div></div>`;
-  if(S.menu) h+=`<div class="sec"><h2>Nhận đơn</h2></div><div class="seg" role="group" aria-label="Trạng thái nhận đơn">
-      <button data-act="status" data-v="auto" aria-pressed="${st==="auto"}">Tự chốt ${esc(S.settings?.deadline||"10:30")}</button>
+  return S.editing ? editorView() : adminHome();
+}
+/* Màn chính: ca đang nhận đơn → tạo menu tiếp theo → cài đặt */
+function adminHome(){
+  let h="";
+  if(S.menu){
+    const a=aggregate(), si=statusInfo(), st=S.menu.status||"auto";
+    h+=`<section class="ctl">
+      <div class="ctl-top"><div><p class="eyebrow">Đang nhận đơn · ${esc(cap(dayWord(dayKey())))}</p><h2>${esc(dateLabel())}</h2></div>
+        <span class="pill ${si.open?"on":""}"><i></i>${si.open?"Đang mở":"Đã chốt"}</span></div>
+      <div class="ctl-stats">
+        <div><b class="num">${a.portions}</b><span>phần</span></div>
+        <div><b class="num">${a.list.length}</b><span>người</span></div>
+        <div><b class="num">${money(a.total).replace(".000đ","k")}</b><span>tổng tiền</span></div>
+        <div><b class="num">${S.menu.items.length}</b><span>món</span></div>
+      </div>
+      ${closeBox(si,st)}
+      <div class="ctl-actions">
+        <button class="btn ghost small press" data-act="editMenu">✏️ Sửa menu</button>
+        <button class="link danger" data-act="deleteMenu">Xoá menu</button>
+      </div>
+    </section>`;
+  } else {
+    h+=`<section class="ctl empty-ctl"><div class="art">🍳</div><h2>Chưa có menu nào đang nhận đơn</h2><p>Tạo menu để mọi người bắt đầu chọn món.</p></section>`;
+  }
+  const nd=newDraft();
+  h+=`<button class="next press" data-act="newMenu"><span class="ic">＋</span><span class="tx"><b>Tạo menu ${esc(dayWord(nd.day))}</b><small>${esc(dateLabel(nd.day))} · chốt ${esc(vnParts(nd.closeAt).hm)}</small></span><span class="go" aria-hidden="true">›</span></button>`;
+  if(S.menu) h+=`<p class="hint center">Đăng menu mới thì menu ${esc(ddmm(dayKey()))} thôi hiện, nhưng vẫn được lưu.</p>`;
+  h+=remindEditor();
+  h+=settingsPanel();
+  return h;
+}
+/* Giờ chốt: khối riêng, có nút Lưu riêng (không đi chung với nội dung menu) */
+function closeBox(si,st){
+  const p=vnParts(closeAt());
+  return `<div class="close-box">
+    <div class="cb-head"><b>Giờ chốt đơn</b><span class="ctl-time ${si.cls.includes("urgent")?"urgent":""}">⏱ ${esc(si.text)}</span></div>
+    <div class="cb-row"><input id="cDay" type="date" value="${esc(p.key)}" aria-label="Ngày chốt"><input id="cTime" type="time" value="${esc(p.hm)}" aria-label="Giờ chốt">
+      <button class="btn small press" id="cSave" data-act="saveClose" disabled>Lưu</button></div>
+    <div class="seg" role="group" aria-label="Trạng thái nhận đơn">
+      <button data-act="status" data-v="auto" aria-pressed="${st==="auto"}">Tự chốt theo giờ</button>
       <button data-act="status" data-v="open" aria-pressed="${st==="open"}">Mở thêm giờ</button>
-      <button data-act="status" data-v="closed" aria-pressed="${st==="closed"}">Chốt ngay</button></div>`;
-  h+=`<div class="sec"><h2>Tài khoản nhận tiền</h2></div><div class="card"><p class="hint">Dùng để tạo mã VietQR có sẵn số tiền cho từng người.</p>
+      <button data-act="status" data-v="closed" aria-pressed="${st==="closed"}">Chốt ngay</button></div>
+  </div>`;
+}
+// Giá trị giờ chốt đang nhập trong khối (null nếu không hợp lệ)
+function closeInput(){ const d=$("#cDay")?.value, t=($("#cTime")?.value||"").slice(0,5); return isDayKey(d)&&/^\d{1,2}:\d{2}$/.test(t) ? vnMs(d,t) : null; }
+async function saveClose(){
+  const ms=closeInput(); if(!S.menu || !ms){ toast("Chọn ngày và giờ chốt"); return; }
+  if(ms<=Date.now() && !confirm(`${timeLabel(ms)} đã qua, lưu là chốt đơn luôn. Tiếp tục?`)) return;
+  // Lưu giờ chốt thì chuyển về "Tự chốt theo giờ" để giờ mới có hiệu lực
+  await setDoc(doc(fs,"menus",dayKey()),{closeAt:ms,status:"auto"},{merge:true});
+  toast(`Đã lưu giờ chốt: ${timeLabel(ms)}`);
+}
+function remindEditor(){
+  if(!S.remindDirty) S.remindDraft=remindTpl();
+  const custom=!!S.remindTpl;
+  return `<details class="set" data-remind${S.remindOpen?" open":""}><summary><span class="ic">📣</span><span class="tx"><b>Tin nhắc</b><small>${custom?"Mẫu riêng của bạn":"Mẫu mặc định"} · soạn rồi chép gửi chat</small></span><span class="go" aria-hidden="true">›</span></summary>
+    <div class="set-body">
+      <label class="field" for="remindTpl">Nội dung</label>
+      <textarea id="remindTpl" rows="4" maxlength="1000">${esc(S.remindDraft)}</textarea>
+      <div class="vars"><span>Chèn:</span>${REMIND_VARS.map(([k,l])=>`<button class="var press" data-act="insVar" data-v="${k}" title="${k}">${esc(l)}</button>`).join("")}</div>
+      <label class="field">Xem trước</label>
+      <pre class="preview" id="remindPreview">${esc(fillRemind(S.remindDraft))}</pre>
+      <div class="row" style="margin-top:12px">
+        <button class="btn small press" id="rSave" data-act="saveRemind" ${S.remindDirty?"":"disabled"}>Lưu</button>
+        <button class="btn ghost small press" data-act="copyRemindDraft">Chép tin này</button>
+        ${S.remindDraft!==REMIND_DEFAULT?`<button class="link muted" data-act="resetRemind" style="margin-left:auto">Về mẫu mặc định</button>`:""}
+      </div>
+    </div></details>`;
+}
+function onRemindInput(){
+  const ta=$("#remindTpl"); if(!ta) return;
+  S.remindDraft=ta.value; S.remindDirty=ta.value!==remindTpl();
+  $("#remindPreview").textContent=fillRemind(ta.value);
+  $("#rSave").disabled=!S.remindDirty;
+}
+async function saveRemind(){
+  const text=String(S.remindDraft||"").trim().slice(0,1000);
+  if(!text){ toast("Tin nhắc đang trống"); return; }
+  await setDoc(doc(fs,"config","remind"),{text:text===REMIND_DEFAULT?"":text,at:Date.now()});
+  S.remindTpl=text===REMIND_DEFAULT?"":text; S.remindDirty=false; toast("Đã lưu tin nhắc");
+}
+function settingsPanel(){
+  if(!S.setDirty) S.setDraft={ bankBin:S.settings?.bankBin||"", accountNo:S.settings?.accountNo||"", accountName:S.settings?.accountName||"", deadline:S.settings?.deadline||"10:30" };
+  const sd=S.setDraft, bank=BANKS.find(b=>b[1]===S.settings?.bankBin), acc=S.settings?.accountNo||"";
+  const sub=bank&&acc?`${bank[0]} · ••••${acc.slice(-4)} · chốt mặc định ${S.settings?.deadline||"10:30"}`:"Chưa nhập, mọi người chưa có mã QR";
+  return `<details class="set" data-set${S.setOpen||!(bank&&acc)?" open":""}><summary><span class="ic">🏦</span><span class="tx"><b>Tài khoản nhận tiền & giờ chốt</b><small class="${bank&&acc?"":"warn"}">${esc(sub)}</small></span><span class="go" aria-hidden="true">›</span></summary>
+    <div class="set-body">
     <label class="field" for="bank">Ngân hàng</label>
     <select id="bank" data-s="bankBin"><option value="">Chọn ngân hàng</option>${BANKS.map(b=>`<option value="${b[1]}" ${b[1]===sd.bankBin?"selected":""}>${esc(b[0])}</option>`).join("")}</select>
-    <label class="field" for="acc">Số tài khoản</label><input id="acc" type="text" inputmode="numeric" data-s="accountNo" value="${esc(sd.accountNo)}">
+    <div class="grid2"><div><label class="field" for="acc">Số tài khoản</label><input id="acc" type="text" inputmode="numeric" data-s="accountNo" value="${esc(sd.accountNo)}"></div>
+    <div><label class="field" for="dl">Giờ chốt mặc định</label><input id="dl" type="time" data-s="deadline" value="${esc(sd.deadline)}"></div></div>
     <label class="field" for="accName">Tên chủ tài khoản</label><input id="accName" type="text" data-s="accountName" value="${esc(sd.accountName)}" placeholder="NGUYEN VAN A">
-    <label class="field" for="dl">Giờ chốt đơn mỗi ngày</label><input id="dl" type="time" data-s="deadline" value="${esc(sd.deadline)}">
-    <div class="row" style="margin-top:16px"><button class="btn press" data-act="saveSettings">Lưu cài đặt</button></div></div>`;
+    <p class="hint" style="margin-top:8px">Giờ chốt mặc định chỉ để gợi ý khi tạo menu mới.</p>
+    <button class="btn block press" data-act="saveSettings">Lưu cài đặt</button></div></details>`;
+}
+const closeHintText = (d,isNew) => isNew
+  ? `Tự chốt lúc ${esc(timeLabel(+d.closeAt))}. Đổi giờ chốt ở màn chính sau khi đăng.`
+  : `Giờ chốt chỉnh riêng ở màn chính (khối "Giờ chốt đơn").`;
+/* Màn soạn menu: 3 bước, nút Đăng cố định ở dưới */
+function editorView(){
+  const d=S.draft, isNew=!S.menu || d.day!==dayKey(), moving=S.menu && d.from===dayKey();
+  const shownImgs=S.imgDraft ?? (moving ? currentImages() ?? [] : []);
+  const valid=d.items.filter(i=>String(i.name||"").trim()).length;
+  let h=`<div class="ed-head"><button class="back press" data-act="cancelDraft" aria-label="Quay lại">‹</button>
+    <div><p class="eyebrow">${moving&&!isNew?"Sửa menu":moving?"Chuyển menu sang ngày khác":"Tạo menu mới"}</p><h2>${esc(dateLabel(d.day))}</h2></div></div>`;
+  if(S.menu && isNew) h+=`<p class="note"><span aria-hidden="true">📅</span><span>${moving?`Menu ${esc(ddmm(dayKey()))} sẽ chuyển sang ${esc(ddmm(d.day))}, kèm ảnh và ${todayOrders().length} đơn đã đặt.`:`Đăng xong, mọi người chuyển sang đặt cho ${esc(dateLabel(d.day))}. Menu ${esc(ddmm(dayKey()))} vẫn được lưu.`}</span></p>`;
+  h+=`<section class="card step"><h3><i>1</i>Ngày</h3>
+    <label class="field" for="menuDay">Menu cho ngày</label><input id="menuDay" type="date" value="${esc(d.day)}" min="${esc(moving?[dayKey(),vnNow().key].sort()[0]:vnNow().key)}">
+    <p class="hint" style="margin:8px 0 0" id="closeHint">${closeHintText(d,isNew)}</p></section>`;
+  h+=`<section class="card step"><h3><i>2</i>Món ăn<span>${valid} món</span></h3>
+    <details class="paste"${d.items.length?"":" open"}><summary>✨ Dán menu từ tin nhắn của quán</summary>
+      <textarea id="menuText" rows="4" placeholder="Cơm gà xối mỡ 35k&#10;Cơm sườn bì chả 40.000&#10;Bún bò 45k"></textarea>
+      <button class="btn small press" data-act="parse" style="margin-top:8px">Đọc menu</button>
+      ${d.items.length?`<p class="hint" style="margin:8px 0 0">Đọc xong sẽ thay danh sách bên dưới.</p>`:""}</details>`;
+  if(d.items.length) h+=`<div class="ed-list"><div class="ed-cols"><span>Tên món</span><span>Giá (đ)</span><span></span></div>`+d.items.map((it,i)=>`<div class="edit-row" data-i="${i}"><input type="text" data-f="name" value="${esc(it.name)}" placeholder="Tên món" aria-label="Tên món"><input type="number" inputmode="numeric" data-f="price" value="${esc(it.price)}" min="0" step="1000" placeholder="Giá" aria-label="Giá"><button class="icon-btn" data-act="delRow" aria-label="Xoá món">×</button></div>`).join("")+`</div>`;
+  h+=`<button class="add-row press" data-act="addRow">＋ Thêm món</button></section>`;
+  h+=`<section class="card step"><h3><i>3</i>Ảnh & lời nhắn<span>không bắt buộc</span></h3>
+    <div class="thumbs left">${imgsHtml(shownImgs,"Ảnh")}<label class="add-img" for="imgIn" title="Thêm ảnh menu">📷<small>Thêm ảnh</small></label></div>
+    <input id="imgIn" class="sr" type="file" accept="image/*" multiple>
+    ${shownImgs.length?`<button class="link muted" data-act="clearImgs">Xoá ảnh</button>`:""}
+    <label class="field" for="menuNote">Lời nhắn kèm menu</label><input type="text" id="menuNote" value="${esc(d.note)}" placeholder="Quán tặng thêm canh chua"></section>`;
+  h+=`<div class="ed-bar"><button class="btn ghost press" data-act="cancelDraft">Huỷ</button><button class="btn press" data-act="publishMenu" ${S.busy?"disabled":""}>🚀 ${isNew?`Đăng menu · ${valid} món`:"Lưu thay đổi"}</button></div>`;
   return h;
+}
+
+// Bản nháp menu: sửa menu đang có, hoặc tạo menu cho ngày khác (ngày mai…)
+function menuDraft(){ return { from:dayKey(), day:dayKey(), closeAt:closeAt(), items:(S.menu?.items||[]).map(i=>({...i})), note:S.menu?.note||"" }; }
+function newDraft(day){
+  const n=vnNow(), dl=S.settings?.deadline||"10:30";
+  // Mặc định: ngày sau menu đang có; chưa có menu thì hôm nay (nếu chưa qua giờ chốt) hoặc ngày mai
+  day ||= S.menu && dayKey()>=n.key ? addDays(dayKey(),1) : (n.mins<parseHM(dl) ? n.key : addDays(n.key,1));
+  return { day, closeAt:vnMs(day,dl), items:[], note:"" };
 }
 
 /* ---------- events ---------- */
 $("#view").addEventListener("input",e=>{
   const t=e.target;
   if(t.id==="note"){ S.note=t.value; S.cartDirty=true; updateBar(); }
-  if(t.closest(".edit-row")){ const i=+t.closest(".edit-row").dataset.i, f=t.dataset.f; S.draft.items[i][f]= f==="price"?(+t.value||0):t.value; S.draftDirty=true; }
-  if(t.id==="menuNote"){ S.draft.note=t.value; S.draftDirty=true; }
+  if(t.closest(".edit-row")){ const i=+t.closest(".edit-row").dataset.i, f=t.dataset.f; S.draft.items[i][f]= f==="price"?(+t.value||0):t.value; S.editing=true; }
+  if(t.id==="remindTpl"){ onRemindInput(); }
+  if(t.id==="menuNote"){ S.draft.note=t.value; S.editing=true; }
+  if(t.id==="menuDay" && isDayKey(t.value)){
+    // Đổi ngày menu: giờ chốt dời theo (giữ nguyên giờ)
+    const old=S.draft.day; S.draft.day=t.value; S.editing=true;
+    S.draft.closeAt=(+S.draft.closeAt||vnMs(old,S.settings?.deadline||"10:30"))+vnMs(t.value,"0:00")-vnMs(old,"0:00");
+    pending=true; // vẽ lại tiêu đề, ghi chú khi rời ô nhập
+  }
+  if(t.id==="menuDay"){ const h=$("#closeHint"); if(h) h.innerHTML=closeHintText(S.draft,!S.menu||S.draft.day!==dayKey()); }
+  // Khối giờ chốt: chỉ bật nút Lưu khi giờ khác giờ đang dùng
+  if(t.id==="cDay"||t.id==="cTime"){ const ms=closeInput(), b=$("#cSave"); if(b) b.disabled=!ms||ms===closeAt(); }
   if(t.dataset.s){ S.setDraft[t.dataset.s]=t.value.trim(); S.setDirty=true; }
 });
 $("#view").addEventListener("change",async e=>{
@@ -455,7 +592,7 @@ $("#view").addEventListener("change",async e=>{
   if(t.dataset.s){ S.setDraft[t.dataset.s]=t.value.trim(); S.setDirty=true; }
   if(t.id==="imgIn"){
     try{
-      const list=[...(S.imgDraft ?? currentImages() ?? [])];
+      const list=[...(S.imgDraft ?? (S.draft?.from===dayKey() ? currentImages() : null) ?? [])];
       for(const f of [...t.files].slice(0,3)){ list.push(await compressImage(f)); }
       S.imgDraft=list.slice(-3);
       if(JSON.stringify(S.imgDraft).length>850000){ S.imgDraft=S.imgDraft.slice(-1); toast("Ảnh quá nặng, chỉ giữ ảnh cuối cùng"); }
@@ -472,20 +609,30 @@ $("#view").addEventListener("click",async e=>{
     else if(act==="signIn"){ await doSignIn(); }
     else if(act==="goAdmin"){ S.tab="admin"; render(); }
     else if(act==="claimPaid"){ await updateDoc(orderRef(S.uid),{paidClaim:true}); toast("Đã báo admin là bạn đã chuyển khoản"); }
-    else if(act==="cancel"){ if(confirm("Huỷ đơn hôm nay?")){ await deleteDoc(orderRef(S.uid)); S.cartDirty=false; toast("Đã huỷ đơn"); } }
+    else if(act==="cancel"){ if(confirm(`Huỷ đơn ${dayWord(dayKey())}?`)){ await deleteDoc(orderRef(S.uid)); S.cartDirty=false; toast("Đã huỷ đơn"); } }
     else if(act==="copyAcc"){ copy(S.settings?.accountNo||""); }
     else if(act==="copyInfo"){ copy(b.dataset.v||""); }
     else if(act==="csv"){ await downloadCsv(); }
     else if(act==="copyStore"){ copy(storeMessage()); }
-    else if(act==="copyRemind"){ copy(remindMessage()); }
-    else if(act==="mailRemind"){ openGmail(remindTargets(b.dataset.who)); }
-    else if(act==="copyEmails"){ const l=remindTargets(b.dataset.who); if(l.length) copy(l.map(x=>x.email).join(", ")); }
     else if(act==="togglePaid"){ const uid=b.dataset.uid, cur=S.orders[uid]; if(cur) await updateDoc(orderRef(uid),{paid:!cur.paid}); }
-    else if(act==="addRow"){ S.draft.items.push({id:uidShort(),name:"",price:0}); S.draftDirty=true; render(); const r=document.querySelectorAll('.edit-row input[data-f="name"]'); r[r.length-1]?.focus(); }
-    else if(act==="delRow"){ S.draft.items.splice(+b.closest(".edit-row").dataset.i,1); S.draftDirty=true; render(); }
+    else if(act==="addRow"){ S.draft.items.push({id:uidShort(),name:"",price:0}); S.editing=true; render(); const r=document.querySelectorAll('.edit-row input[data-f="name"]'); r[r.length-1]?.focus(); }
+    else if(act==="delRow"){ S.draft.items.splice(+b.closest(".edit-row").dataset.i,1); S.editing=true; render(); }
     else if(act==="clearImgs"){ S.imgDraft=[]; render(); }
-    else if(act==="parse"){ const items=parseMenuText($("#menuText").value); if(items.length){ S.draft.items=items; S.draftDirty=true; toast(`Đọc được ${items.length} món. Kiểm tra lại trước khi đăng.`); render(); } else toast("Không tìm thấy món có giá. Mỗi dòng cần có tên món và giá."); }
+    else if(act==="parse"){ const items=parseMenuText($("#menuText").value); if(items.length){ S.draft.items=items; S.editing=true; toast(`Đọc được ${items.length} món. Kiểm tra lại trước khi đăng.`); render(); } else toast("Không tìm thấy món có giá. Mỗi dòng cần có tên món và giá."); }
     else if(act==="publishMenu"){ await publishMenu(); }
+    else if(act==="newMenu"){ S.draft=newDraft(); S.editing=true; S.imgDraft=null; render(); window.scrollTo({top:0}); }
+    else if(act==="editMenu"){ S.draft=menuDraft(); S.editing=true; S.imgDraft=null; render(); window.scrollTo({top:0}); }
+    else if(act==="cancelDraft"){ S.editing=false; S.imgDraft=null; render(); window.scrollTo({top:0}); }
+    else if(act==="insVar"){
+      const ta=$("#remindTpl"); if(!ta) return;
+      const a=ta.selectionStart??ta.value.length, z=ta.selectionEnd??a, v=b.dataset.v;
+      ta.value=ta.value.slice(0,a)+v+ta.value.slice(z); ta.focus(); ta.setSelectionRange(a+v.length,a+v.length); onRemindInput();
+    }
+    else if(act==="saveRemind"){ b.disabled=true; await saveRemind(); render(); }
+    else if(act==="copyRemindDraft"){ copy(fillRemind(S.remindDraft)); }
+    else if(act==="resetRemind"){ S.remindDraft=REMIND_DEFAULT; S.remindDirty=REMIND_DEFAULT!==remindTpl(); render(); }
+    else if(act==="saveClose"){ b.disabled=true; try{ await saveClose(); } finally{ render(); } }
+    else if(act==="deleteMenu"){ await deleteMenu(); }
     else if(act==="status"){ await setDoc(doc(fs,"menus",dayKey()),{status:b.dataset.v},{merge:true}); toast(b.dataset.v==="closed"?"Đã chốt đơn":b.dataset.v==="open"?"Đã mở thêm giờ đặt món":"Sẽ tự chốt theo giờ"); }
     else if(act==="saveSettings"){ await saveSettings(); }
     else if(act==="enablePush"){ await enablePush(); }
@@ -513,6 +660,8 @@ $("#signOut").addEventListener("click",()=>{ if(confirm(`Đăng xuất khỏi ${
 $("#bell").addEventListener("click",()=>onBell().catch(handleErr));
 // "toggle" không nổi bọt nên bắt ở pha capture
 $("#view").addEventListener("toggle",e=>{
+  if(e.target.matches?.("[data-set]")){ S.setOpen=e.target.open; return; }
+  if(e.target.matches?.("[data-remind]")){ S.remindOpen=e.target.open; return; }
   if(!e.target.matches?.("[data-photos]")) return;
   S.photosOpen=e.target.open; if(e.target.open) loadImages();
 },true);
@@ -533,20 +682,42 @@ async function saveMine(fn){
 async function publishMenu(){
   const items=S.draft.items.map(i=>({id:i.id||uidShort(),name:String(i.name||"").trim().slice(0,120),price:Math.max(0,Math.round(+i.price||0))})).filter(i=>i.name);
   if(!items.length){ toast("Thêm ít nhất một món có tên"); return; }
+  const day=S.draft.day, same=!!S.menu && day===dayKey(), cAt=Math.round(same ? closeAt() : +S.draft.closeAt||0);
+  if(!isDayKey(day)){ toast("Chọn ngày cho menu"); return; }
+  if(!same && day<vnNow().key){ toast("Không tạo menu cho ngày đã qua"); return; }
+  if(!cAt){ toast("Chọn ngày giờ chốt đơn"); return; }
+  if(!same && cAt<=Date.now() && !confirm(`Giờ chốt ${timeLabel(cAt)} đã qua, mọi người sẽ không đặt được. Vẫn đăng?`)) return;
+  // Chuyển menu đang có sang ngày khác: mang theo ảnh và các đơn đã đặt (chỉ món có trong menu)
+  const moving=!same && !!S.menu && S.draft.from===dayKey();
+  const moveOrders=moving ? todayOrders() : [];
+  if(!same && S.menu && !confirm(`Đăng menu ${dayWord(day)} (${dateLabel(day)})?\nMenu ${dateLabel(dayKey())} sẽ thôi hiện cho mọi người (vẫn lưu, không bị xoá).${moveOrders.length?`\n${moveOrders.length} đơn đã đặt sẽ được chuyển sang ${ddmm(day)}.`:""}`)) return;
   S.busy=true; render();
   try{
-    const day=dayKey(), b=writeBatch(fs);
-    const imgs = (S.imgDraft ?? currentImages())?.filter(safeImg) ?? null;
-    const menu={date:day,items,note:S.draft.note.trim().slice(0,300),status:S.menu?.status||"auto",postedAt:Date.now(),imageCount:imgs?imgs.length:(S.menu?.imageCount||0)};
+    if(moving && S.imgDraft==null && !currentImages() && (S.menu.imageCount||0)) await loadImages();
+    const b=writeBatch(fs);
+    const imgs = (S.imgDraft ?? (same||moving ? currentImages() : []))?.filter(safeImg) ?? null;
+    const menu={date:day,items,note:S.draft.note.trim().slice(0,300),status:same?(S.menu.status||"auto"):"auto",postedAt:Date.now(),closeAt:cAt,imageCount:imgs?imgs.length:(S.menu?.imageCount||0)};
     b.set(doc(fs,"menus",day),menu);
-    // Ghi ảnh khi admin vừa đổi ảnh, hoặc chuyển menu kiểu cũ (ảnh trong doc menu) sang chỗ mới
-    if(S.imgDraft || Array.isArray(S.menu?.images)) b.set(doc(fs,"menuImages",day),{images:imgs||[]});
+    // Ghi ảnh khi admin vừa đổi ảnh, menu ngày mới, hoặc chuyển menu kiểu cũ (ảnh trong doc menu) sang chỗ mới
+    if(S.imgDraft || !same || Array.isArray(S.menu?.images)) b.set(doc(fs,"menuImages",day),{images:imgs||[]});
+    // Ngày đang nhận đơn: mọi người chuyển sang menu này
+    for(const o of moveOrders) b.set(doc(fs,"days",day,"orders",o.uid),{name:String(o.name||"").slice(0,100),items:o.items,note:String(o.note||""),total:o.total,at:+o.at||Date.now(),paidClaim:!!o.paidClaim,paid:!!o.paid});
+    b.set(doc(fs,"config","current"),{day,at:Date.now()});
     await b.commit();
     if(imgs){ S.images=imgs; S.imagesDay=day; }
-    S.draftDirty=false; S.imgDraft=null; toast(S.menu?"Đã cập nhật menu":"Đã đăng menu");
+    S.editing=false; S.imgDraft=null; toast(same?"Đã cập nhật menu":`Đã đăng menu ${dayWord(day)}`);
     if(PUSH_WORKER_URL) pushApi("/notify").then(j=>toast(sentMsg(j))).catch(e=>{ console.warn("notify:",e); toast("Đã đăng menu, nhưng chưa gửi được thông báo: "+e.message); });
   }catch(err){ handleErr(err); }
   S.busy=false; render();
+}
+// Chỉ xoá khi admin bấm xoá (qua ngày mới menu cũ vẫn giữ). Đơn đã đặt của ngày đó vẫn lưu trong days/{ngày}/orders.
+async function deleteMenu(){
+  const day=dayKey();
+  if(!S.menu || !confirm(`Xoá menu ${dateLabel(day)}?\nMọi người sẽ không thấy menu này nữa. Không hoàn tác được.`)) return;
+  const b=writeBatch(fs);
+  b.delete(doc(fs,"menus",day)); b.delete(doc(fs,"menuImages",day)); b.delete(doc(fs,"config","current"));
+  await b.commit();
+  S.editing=false; S.imgDraft=null; toast("Đã xoá menu");
 }
 async function saveSettings(){
   const sd=S.setDraft;
@@ -565,7 +736,7 @@ async function doSignIn(){
   catch(err){ if(/popup-blocked|operation-not-supported/.test(err?.code||"")) await signInWithRedirect(auth,p); else throw err; }
 }
 let unsubs=[], dayUnsubs=[], unsubUsers=null;
-// Chỉ nghe menu + đơn của ngày hôm nay (không tải lịch sử, không tải ảnh)
+// Chỉ nghe menu + đơn của ngày đang nhận đơn (không tải lịch sử, không tải ảnh)
 function subscribeDay(){
   dayUnsubs.forEach(u=>u()); dayUnsubs=[];
   const day=dayKey();
@@ -612,7 +783,10 @@ const LOAD_ERR = {
 const loadErrBanner = () => S.loadErr ? `<p class="note lock"><span aria-hidden="true">⚠️</span><span>${esc(LOAD_ERR[S.loadErr]||`Lỗi tải dữ liệu: ${S.loadErr}`)} <button class="link" data-act="retryLoad" style="padding:0">Thử lại</button></span></p>` : "";
 function subscribeUsers(){
   unsubUsers?.();
-  unsubUsers=onSnapshot(collection(fs,"users"),s=>{ const o={}; s.forEach(d=>o[d.id]=d.data()); S.users=o; safeRender(); },e=>console.warn("users:",e.code));
+  const u1=onSnapshot(collection(fs,"users"),s=>{ const o={}; s.forEach(d=>o[d.id]=d.data()); S.users=o; safeRender(); },e=>console.warn("users:",e.code));
+  // Mẫu tin nhắc admin đã soạn
+  const u2=onSnapshot(doc(fs,"config","remind"),s=>{ S.remindTpl=s.exists()?String(s.data().text||""):""; safeRender(); },e=>console.warn("remind:",e.code));
+  unsubUsers=()=>{ u1(); u2(); };
 }
 function startData(){
   unsubs.push(onSnapshot(doc(fs,"config","settings"),s=>{
@@ -621,6 +795,13 @@ function startData(){
     if(S.isAdmin && S.settings?.deadline && S.settings.deadlineMin==null) setDoc(doc(fs,"config","settings"),{deadlineMin:parseHM(S.settings.deadline)},{merge:true}).catch(e=>console.warn(e));
     safeRender();
   },e=>console.warn(e)));
+  // Ngày đang nhận đơn (admin chọn). Không có thì là hôm nay.
+  unsubs.push(onSnapshot(doc(fs,"config","current"),s=>{
+    if(s.metadata.fromCache && !s.exists()) return;
+    const d=s.exists() && isDayKey(s.data().day) ? s.data().day : vnNow().key;
+    lsSet("activeDay",d);
+    if(d!==dayKey()){ S.day=d; S.cart={}; S.note=""; S.cartDirty=false; S.editing=false; S.imgDraft=null; subscribeDay(); safeRender(); }
+  },e=>console.warn("current:",e.code||e)));
   subscribeDay();
 }
 function stopData(){
@@ -641,7 +822,7 @@ function loadCache(uid){
   let c=null; try{ c=JSON.parse(lsGet("cache:"+uid)||"null"); }catch(e){}
   if(!c || c.v!==CACHE_V) return false;
   if(c.settings && !S.settings) S.settings=c.settings;
-  if(c.day!==dayKey()) return false; // dữ liệu hôm qua: không dùng
+  if(c.day!==dayKey()) return false; // dữ liệu của ngày khác: không dùng
   S.menu=c.menu||null; S.orders=c.orders||{};
   S.loaded={menu:!!c.mL, orders:!!c.oL}; S.menuLive=false;
   return true;
@@ -778,10 +959,10 @@ async function checkPush(){
 }
 async function announceMenu(menu){
   const body=(menu.items||[]).slice(0,4).map(i=>i.name).join(", ")+((menu.items||[]).length>4?"…":"");
-  toast("Admin vừa đăng menu hôm nay");
+  toast(`Admin vừa đăng menu ${dayWord(dayKey())}`);
   if(document.hidden && "Notification" in window && Notification.permission==="granted"){
     const reg=await swReady;
-    reg?.showNotification("Menu cơm trưa hôm nay đã có",{body,icon:"icons/icon-192.png",tag:"menu"});
+    reg?.showNotification(`Menu cơm trưa ${dayWord(dayKey())} đã có`,{body,icon:"icons/icon-192.png",tag:"menu"});
   }
 }
 
@@ -809,7 +990,7 @@ if(configured){
       startData();
       checkAdmin(u);
       refreshPushToken();
-      // Ghi lại email để admin gửi nhắc, mỗi ngày tối đa một lần (đỡ tốn lượt ghi)
+      // Ghi lại tên để admin biết ai chưa đặt, mỗi ngày tối đa một lần (đỡ tốn lượt ghi)
       const seenKey="seen:"+u.uid;
       if(lsGet(seenKey)!==S.today.key){
         setDoc(doc(fs,"users",u.uid),{name:S.myName,email:u.email||"",lastSeen:Date.now()}).then(()=>lsSet(seenKey,S.today.key)).catch(e=>console.warn("users:",e.code));

@@ -27,6 +27,18 @@ function vnNow() {
   return { key: `${p.year}-${p.month}-${p.day}`, mins: (+p.hour) * 60 + (+p.minute) };
 }
 const hm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const pad2 = n => String(n).padStart(2, "0");
+const isDayKey = k => /^\d{4}-\d{2}-\d{2}$/.test(k || "");
+function addDays(key, n) { const [y, m, d] = key.split("-").map(Number), t = new Date(Date.UTC(y, m - 1, d + n)); return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth() + 1)}-${pad2(t.getUTCDate())}`; }
+const vnMs = (key, mins) => { const [y, m, d] = key.split("-").map(Number); return Date.UTC(y, m - 1, d, Math.floor(mins / 60), mins % 60) - 7 * 36e5; };
+const ddmm = key => `${key.slice(8, 10)}/${key.slice(5, 7)}`;
+function dayWord(key) { const t = vnNow().key; return key === t ? "hôm nay" : key === addDays(t, 1) ? "ngày mai" : `ngày ${ddmm(key)}`; }
+// "10:30" nếu hôm nay, "10:30 ngày mai", "10:30 ngày 03/12"
+function timeLabel(ms) { const t = new Date(ms + 7 * 36e5), key = `${t.getUTCFullYear()}-${pad2(t.getUTCMonth() + 1)}-${pad2(t.getUTCDate())}`, w = dayWord(key), h = hm(t.getUTCHours() * 60 + t.getUTCMinutes()); return w === "hôm nay" ? h : `${h} ${w}`; }
+// Ngày đang nhận đơn do admin chọn (config/current.day), chưa có thì là hôm nay
+async function activeDay(env) { const c = await fsGet(env, "config/current"); return isDayKey(c?.day) ? c.day : vnNow().key; }
+// Giờ chốt (ms) của menu: closeAt admin chọn, menu cũ thì giờ chốt mặc định của ngày đó
+const closeAtOf = (menu, day, cfg) => +menu.closeAt || vnMs(day, cfg.deadlineMin ?? 630);
 async function internalKey(env) { // khoá nội bộ cho lệnh tự gọi lại chính mình, suy ra từ secret
   return b64url(await crypto.subtle.digest("SHA-256", enc.encode("bonbon-internal:" + env.FIREBASE_SA)));
 }
@@ -185,9 +197,9 @@ async function sendAll(env, list, data) {
 
 /* ---------------- nghiệp vụ ---------------- */
 async function notifyMenu(env) {
-  const day = vnNow().key;
+  const day = await activeDay(env);
   const menu = await fsGet(env, `menus/${day}`);
-  if (!menu || !(menu.items || []).length) return { skipped: "Hôm nay chưa có menu" };
+  if (!menu || !(menu.items || []).length) return { skipped: "Chưa có menu" };
   const log = (await fsGet(env, `sent/menu-${day}`)) || {};
   const seen = new Set(log.ids || []);
   const added = menu.items.filter(i => i && i.name && !seen.has(i.id));
@@ -197,31 +209,31 @@ async function notifyMenu(env) {
   const names = added.map(i => i.name);
   const isFirst = !seen.size;
   const data = {
-    title: isFirst ? "Menu cơm trưa hôm nay đã có 🍚" : "Menu vừa có thêm món mới 🍽️",
-    body: `${names.slice(0, 4).join(", ")}${names.length > 4 ? "…" : ""}. Chọn món trước ${cfg.deadline || "10:30"} nhé!`,
+    title: isFirst ? `Menu cơm trưa ${dayWord(day)} đã có 🍚` : `Menu ${dayWord(day)} vừa có thêm món mới 🍽️`,
+    body: `${names.slice(0, 4).join(", ")}${names.length > 4 ? "…" : ""}. Chọn món trước ${timeLabel(closeAtOf(menu, day, cfg))} nhé!`,
     tag: `menu-${day}`
   };
   return sendAll(env, await allTokens(env), data);
 }
 async function remindTodo(env, auto) {
-  const now = vnNow();
+  const day = await activeDay(env);
   const cfg = (await fsGet(env, "config/settings")) || {};
-  const deadline = cfg.deadlineMin ?? 630;
-  if (auto && (now.mins < deadline - 15 || now.mins >= deadline)) return { skipped: "Chưa tới giờ nhắc" };
-  const menu = await fsGet(env, `menus/${now.key}`);
-  if (!menu || !(menu.items || []).length) return { skipped: "Hôm nay chưa có menu" };
+  const menu = await fsGet(env, `menus/${day}`);
+  if (!menu || !(menu.items || []).length) return { skipped: "Chưa có menu" };
   if (menu.status === "closed") return { skipped: "Đã chốt đơn" };
-  const logId = auto ? `sent/remind-${now.key}` : `sent/manual-${now.key}`;
+  const close = closeAtOf(menu, day, cfg), left = Math.ceil((close - Date.now()) / 60_000);
+  // Tự nhắc trong 15 phút trước giờ chốt (bỏ qua khi admin "mở thêm giờ")
+  if (auto && (menu.status === "open" || left > 15 || left <= 0)) return { skipped: "Chưa tới giờ nhắc" };
+  const logId = auto ? `sent/remind-${day}` : `sent/manual-${day}`;
   const log = await fsGet(env, logId);
   if (auto && log) return { skipped: "Hôm nay đã nhắc" };
   if (!auto && log && Date.now() - (log.at || 0) < 5 * 60_000) return { skipped: "Vừa nhắc xong, đợi 5 phút rồi thử lại" };
   await fsSet(env, logId, { at: Date.now() });
-  const ordered = new Set((await fsList(env, `days/${now.key}/orders`, "at")).map(d => d.name.split("/").pop()));
-  const left = deadline - now.mins;
+  const ordered = new Set((await fsList(env, `days/${day}/orders`, "at")).map(d => d.name.split("/").pop()));
   const data = {
-    title: left > 0 && left <= 60 ? "Sắp chốt cơm trưa ⏰" : "Bạn chưa chọn cơm trưa 🍱",
-    body: left > 0 ? `Còn ${left} phút nữa chốt (${hm(deadline)}). Vào chọn món nhé!` : "Vào chọn món nhé!",
-    tag: `remind-${now.key}`
+    title: left > 0 && left <= 60 ? "Sắp chốt cơm trưa ⏰" : `Bạn chưa chọn cơm trưa ${dayWord(day)} 🍱`,
+    body: left > 0 && left <= 60 ? `Còn ${left} phút nữa chốt (${timeLabel(close)}). Vào chọn món nhé!` : left > 0 ? `Chốt lúc ${timeLabel(close)}. Vào chọn món nhé!` : "Vào chọn món nhé!",
+    tag: `remind-${day}`
   };
   return sendAll(env, await allTokens(env, ordered), data);
 }
