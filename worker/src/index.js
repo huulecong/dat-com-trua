@@ -3,10 +3,12 @@
  * POST /notify  (admin)   Admin vừa đăng / thêm món → báo cho mọi máy đã bật thông báo
  * POST /remind  (admin)   Nhắc những người chưa đặt món hôm nay
  * POST /test    (ai cũng được) Gửi thử về chính các máy của người bấm (sau 5 giây)
+ * POST /scan-menu (admin) Ảnh menu của quán → Google Gemini (gói free) đọc ra danh sách món + giá
  * Cron mỗi 5 phút          15 phút trước giờ chốt tự nhắc người chưa đặt
  *
  * Bảo mật: mọi yêu cầu phải kèm Firebase ID token (chữ ký Google được kiểm tra tại đây).
  * Khoá service account nằm trong secret FIREBASE_SA, không bao giờ gửi ra ngoài.
+ * Khoá Gemini nằm trong secret GEMINI_API_KEY (chỉ Worker dùng, trình duyệt không thấy).
  */
 
 const TZ = "Asia/Ho_Chi_Minh";
@@ -238,6 +240,97 @@ async function remindTodo(env, auto) {
   return sendAll(env, await allTokens(env, ordered), data);
 }
 
+/* ---------------- quét menu từ ảnh (Google Gemini, gói free) ---------------- */
+const MENU_SCHEMA = {
+  type: "object",
+  properties: {
+    items: {
+      type: "array", description: "Món đặt được, có giá riêng",
+      items: { type: "object", properties: {
+        name: { type: "string", description: "Tên món tiếng Việt có dấu, đúng như trên ảnh" },
+        price: { type: "integer", description: "Giá bằng đồng, 40K → 40000; không rõ thì 0" }
+      }, required: ["name", "price"] }
+    },
+    sides: { type: "array", items: { type: "string" }, description: "Món kèm theo suất, không có giá riêng" },
+    date: { type: "string", description: "Ngày in trên menu dạng YYYY-MM-DD, không có thì chuỗi rỗng" }
+  },
+  required: ["items", "sides", "date"]
+};
+const SCAN_PROMPT = `Đây là ảnh menu cơm trưa của một quán ăn ở Việt Nam. Đọc ra các món khách đặt được và trả về JSON đúng schema.
+- items: mỗi món có giá riêng (kể cả mục "món thêm"). Giữ tên tiếng Việt có dấu như trên ảnh, bỏ số thứ tự. Đổi giá về số đồng: "40K", "40k", "40.000" đều là 40000.
+- sides: món kèm theo suất, không có giá riêng (ví dụ canh, rau xào đi kèm).
+- Bỏ qua tên quán, số điện thoại, khẩu hiệu, ghi chú giao hàng, ghi chú trong ngoặc.
+- date: ngày in trên menu (YYYY-MM-DD) nếu có, không có thì "".
+- Không chắc giá món nào thì vẫn ghi món đó với price = 0. Không bịa món không có trên ảnh.
+Chỉ trả về JSON, không giải thích.`;
+
+// Tìm chuỗi JSON kết quả trong phản hồi (không phụ thuộc chính xác cấu trúc phản hồi của từng phiên bản API)
+function findMenuJson(node, depth = 0) {
+  if (depth > 12 || node == null) return null;
+  if (typeof node === "string") {
+    const t = node.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
+    if (!t.startsWith("{")) return null;
+    try { const o = JSON.parse(t); return Array.isArray(o?.items) ? o : null; } catch { return null; }
+  }
+  if (typeof node === "object") {
+    if (Array.isArray(node.items) && !Array.isArray(node)) return node;
+    for (const v of Object.values(node)) { const r = findMenuJson(v, depth + 1); if (r) return r; }
+  }
+  return null;
+}
+async function geminiCall(url, body, env) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY, "api-revision": "2026-05-20" },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 429) throw Object.assign(new Error("Hết lượt miễn phí của Gemini hôm nay, thử lại sau"), { status: 429 });
+  if (!r.ok) throw Object.assign(new Error(`Gemini lỗi ${r.status}: ${j.error?.message || ""}`.slice(0, 300)), { status: r.status });
+  return j;
+}
+async function scanMenu(env, req) {
+  if (!env.GEMINI_API_KEY) throw new Error("Worker chưa có secret GEMINI_API_KEY");
+  const { image } = await req.json().catch(() => ({}));
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(image || ""));
+  if (!m) throw new Error("Ảnh không hợp lệ");
+  if (m[2].length > 8_000_000) throw new Error("Ảnh quá lớn");
+  const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  const base = "https://generativelanguage.googleapis.com/v1beta";
+  let out = null;
+  try { // API mới (Interactions)
+    const j = await geminiCall(`${base}/interactions`, {
+      model,
+      input: [{ type: "image", data: m[2], mime_type: m[1] }, { type: "text", text: SCAN_PROMPT }],
+      response_format: { type: "text", mime_type: "application/json", schema: MENU_SCHEMA }
+    }, env);
+    out = findMenuJson(j);
+    if (!out) console.warn("interactions: không thấy JSON", JSON.stringify(j).slice(0, 500));
+  } catch (e) {
+    if (e.status === 429 || e.status === 401 || e.status === 403) throw e;
+    console.warn("interactions lỗi, thử generateContent:", e.message);
+  }
+  if (!out) { // API cũ (generateContent) làm dự phòng
+    const j = await geminiCall(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+      contents: [{ parts: [{ inline_data: { mime_type: m[1], data: m[2] } }, { text: SCAN_PROMPT }] }],
+      generationConfig: { responseMimeType: "application/json" }
+    }, env);
+    out = findMenuJson(j);
+    if (!out) {
+      const reason = j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason;
+      throw new Error(reason ? `Gemini không đọc được ảnh (${reason})` : "Gemini không trả về danh sách món");
+    }
+  }
+  const items = (out.items || [])
+    .map(i => ({ name: String(i?.name || "").trim().slice(0, 120), price: Math.max(0, Math.round(+i?.price || 0)) }))
+    .filter(i => i.name).slice(0, 30);
+  return {
+    items,
+    sides: (Array.isArray(out.sides) ? out.sides : []).map(x => String(x).trim().slice(0, 120)).filter(Boolean).slice(0, 10),
+    date: isDayKey(out.date) ? out.date : ""
+  };
+}
+
 /* ---------------- HTTP ---------------- */
 function cors(req, env) {
   const origin = req.headers.get("origin") || "";
@@ -261,7 +354,7 @@ export default {
       return json(await sendChunk(env, (list || []).slice(0, CHUNK), data));
     }
 
-    if (req.method !== "POST" || !["/notify", "/remind", "/test"].includes(url.pathname)) return json({ error: "not found" }, 404, h);
+    if (req.method !== "POST" || !["/notify", "/remind", "/test", "/scan-menu"].includes(url.pathname)) return json({ error: "not found" }, 404, h);
     if (!env.FIREBASE_SA) return json({ error: "Worker chưa có secret FIREBASE_SA" }, 500, h);
 
     let user;
@@ -279,6 +372,7 @@ export default {
         return json({ queued: list.length }, 200, h);
       }
       if (!(await isAdmin(env, user.email))) return json({ error: "Chỉ admin mới gửi được" }, 403, h);
+      if (url.pathname === "/scan-menu") return json(await scanMenu(env, req), 200, h);
       const result = url.pathname === "/notify" ? await notifyMenu(env) : await remindTodo(env, false);
       return json(result, 200, h);
     } catch (e) {

@@ -26,7 +26,7 @@ function vnNow(){
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:TZ,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date()).map(x=>[x.type,x.value]));
   return { key:`${p.year}-${p.month}-${p.day}`, mins:(+p.hour)*60+(+p.minute), y:+p.year, m:+p.month, d:+p.day };
 }
-function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove("show"),2800); }
+function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove("show"),Math.min(8000,2800+String(msg).length*40)); }
 async function copy(text){
   try{ await navigator.clipboard.writeText(text); toast("Đã sao chép"); return; }catch(e){}
   const ta=document.createElement("textarea"); ta.value=text; ta.style.position="fixed"; ta.style.opacity="0"; document.body.appendChild(ta); ta.select();
@@ -61,17 +61,60 @@ function qrSvg(text){
   try{ const q=window.qrcode(0,"M"); q.addData(text); q.make(); return q.createSvgTag({cellSize:4,margin:0,scalable:true}); }catch(e){ return null; }
 }
 
-/* Đọc menu dạng chữ: "Cơm gà 35k", "Cơm sườn 40.000" */
-function parseMenuText(text){
-  const out=[];
-  for(let line of String(text||"").split(/\n+/)){
-    line=line.replace(/^[\s\-•*\d.)]+(?=\D)/,"").trim(); if(!line) continue;
-    const m=/^(.*?)[\s:\-–—.…]*?(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(k|K|nghìn|ngàn|đ|d|vnđ|vnd|VND|VNĐ)?\s*$/.exec(line);
-    if(!m||!m[1].trim()) continue;
-    let n=+m[2].replace(/[.,]/g,""); if(/^k$/i.test(m[3]||"")||/ngh|ngà/.test(m[3]||"")||n<1000) n*=1000;
-    out.push({id:uidShort(),name:m[1].trim().replace(/[:\-–—.]+$/,"").trim(),price:n});
+/* Đọc menu dạng chữ: "Cơm gà 35k", "Cơm sườn 40.000".
+   ocr=true: chữ đọc từ ảnh (nhiều nhiễu) → chỉ nhận giá có "k/đ" hoặc ≥ 1.000, ghép dòng tên bị xuống dòng, bỏ ngày / số điện thoại. */
+const PRICE_RE = /(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(k|K|nghìn|ngàn|đ|d|vnđ|vnd|VND|VNĐ)?\s*$/;
+// OCR: giá có thể nằm giữa dòng, chữ K hay bị đọc thành Ñ/Ķ…; phần sau giá thường là rác
+const OCR_PRICE_RE = /(?:^|[^\d])(\d{2,3})\s*[kKÑñĶķ](?![\p{L}])|(?:^|[^\d])(\d{2,3}[.,]000)(?!\d)/u;
+// Từ "thật": có nguyên âm, dài ≥ 2, không lẫn số / ký tự lạ
+const realWord = w => w.length>=2 && /[aăâeêioôơuưyáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i.test(w) && /^[\p{L}]+$/u.test(w);
+function ocrClean(line){
+  let t=line.replace(/\([^)]*\)?/g," ") // ghi chú trong ngoặc
+    .replace(/(\d)[Oo](?=\d|\s*[kK]\b)/g,"$10").replace(/[Oo](\d)/g,"0$1")
+    .replace(/[^\p{L}\d\s.,]/gu," ").replace(/\s+/g," ").trim();
+  // bỏ từ rác ở đầu dòng (ký hiệu số thứ tự, chữ lẻ)
+  const w=t.split(" "); while(w.length && !realWord(w[0]) && !/^\d/.test(w[0])) w.shift();
+  return w.join(" ");
+}
+const isHeader = l => { const L=(l.match(/\p{L}/gu)||[]).join(""); return L.length>=3 && L===L.toUpperCase(); };
+function parseMenuText(text,{ocr=false}={}){
+  const out=[]; let pendingName="", last=null;
+  const clean = l => l.replace(/[|©®@#*_~=<>«»“”"]/g," ")
+    .replace(/^[\s\-•.)①②③④⑤⑥⑦⑧⑨]+/,"").replace(/^\d{1,2}\s*[.):]?\s+(?=\D)/,"").replace(/\s+/g," ").trim();
+  for(let raw of String(text||"").split(/\n+/)){
+    if(ocr && (/\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/.test(raw) || /\d{8,}/.test(raw.replace(/[\s.]/g,"")))){ pendingName=""; last=null; continue; } // ngày, số điện thoại
+    const line=ocr?ocrClean(raw):clean(raw); if(!line) { last=null; continue; }
+    let name, price=0;
+    if(ocr){
+      const m=OCR_PRICE_RE.exec(line);
+      if(m){ price=m[1]?+m[1]*1000:+m[2].replace(/[.,]/g,""); name=line.slice(0,m.index+(m[0].match(/^[^\d]/)?1:0)); }
+      else name=line;
+      // tên = các từ "thật" liên tiếp (bỏ chữ rác lẻ)
+      // Cắt tại từ VIẾT HOA đầu tiên (tiêu đề / rác lẫn vào cuối dòng), trừ khi cả tên đều viết hoa
+      const ws=name.split(" ").filter(w=>realWord(w));
+      const cut=ws.findIndex((w,i)=>i>0 && w.length>=2 && w===w.toUpperCase() && ws[0]!==ws[0].toUpperCase());
+      name=(cut>0?ws.slice(0,cut):ws).join(" ").trim();
+    } else {
+      const m=PRICE_RE.exec(line);
+      name=m?line.slice(0,m.index).replace(/[\s:\-–—.…]+$/,"").trim():line;
+      if(m){
+        const unit=m[2]||""; price=+m[1].replace(/[.,]/g,"");
+        if(/^k$/i.test(unit)||/ngh|ngà/.test(unit)) price*=1000; else if(price<1000) price*=1000;
+      }
+    }
+    if(price>2000000 || price<1000) price=0;
+    const letters=(name.match(/\p{L}/gu)||[]).length, lower=/^\p{Ll}/u.test(name);
+    if(price && letters>=2){
+      // Tên bị xuống dòng trước giá ("Má đùi gà nướng" / "sốt nấm đông cô 40K"): dòng có giá bắt đầu bằng chữ thường
+      out.push(last={id:uidShort(),name:(ocr&&lower&&pendingName?pendingName+" ":"")+name,price}); pendingName=""; continue;
+    }
+    if(price && !letters && pendingName){ out.push(last={id:uidShort(),name:pendingName,price}); pendingName=""; continue; } // giá nằm riêng một dòng
+    if(!ocr || letters<3 || isHeader(name)){ pendingName=""; last=null; continue; }
+    // Dòng chữ không giá ngay sau một món, viết thường ở đầu → phần tên bị xuống dòng của món đó
+    if(last && lower && name.length<=40){ last.name=(last.name+" "+name).slice(0,120); last=null; pendingName=""; }
+    else { pendingName=name.length<=60 ? name : ""; last=null; }
   }
-  return out;
+  return out.map(i=>({...i,name:i.name.replace(/\s+/g," ").trim().slice(0,120)})).filter(i=>i.name);
 }
 
 /* Nén ảnh menu thành JPEG nhỏ để lưu trong Firestore (giới hạn 1 MB/tài liệu) */
@@ -547,11 +590,15 @@ function editorView(){
     <label class="field" for="menuDay">Menu cho ngày</label><input id="menuDay" type="date" value="${esc(d.day)}" min="${esc(moving?[dayKey(),vnNow().key].sort()[0]:vnNow().key)}">
     <p class="hint" style="margin:8px 0 0" id="closeHint">${closeHintText(d,isNew)}</p></section>`;
   h+=`<section class="card step"><h3><i>2</i>Món ăn<span>${valid} món</span></h3>
-    <details class="paste"${d.items.length?"":" open"}><summary>✨ Dán menu từ tin nhắn của quán</summary>
-      <textarea id="menuText" rows="4" placeholder="Cơm gà xối mỡ 35k&#10;Cơm sườn bì chả 40.000&#10;Bún bò 45k"></textarea>
+    ${`<label class="scan press${S.scanning?" busy":""}" for="scanIn" aria-disabled="${!!S.scanning}">
+      <span class="ic">${S.scanning?`<i class="spin"></i>`:"📷"}</span>
+      <span class="tx"><b>${S.scanning?"Đang đọc menu…":"Quét món từ ảnh menu"}</b><small>${S.scanning?"Mất khoảng 5–20 giây":"Chụp hoặc chọn ảnh menu, app tự điền món và giá (miễn phí)"}</small></span></label>
+    <input id="scanIn" class="sr" type="file" accept="image/*" ${S.scanning?"disabled":""}>`}
+    <details class="paste"${S.ocrText?" open":""}><summary>${S.ocrText?"🔎 Chữ đọc được từ ảnh (sửa rồi bấm Đọc menu)":"✨ Dán menu từ tin nhắn của quán"}</summary>
+      <textarea id="menuText" rows="${S.ocrText?8:4}" placeholder="Cơm gà xối mỡ 35k&#10;Cơm sườn bì chả 40.000&#10;Bún bò 45k">${esc(S.ocrText||"")}</textarea>
       <button class="btn small press" data-act="parse" style="margin-top:8px">Đọc menu</button>
       ${d.items.length?`<p class="hint" style="margin:8px 0 0">Đọc xong sẽ thay danh sách bên dưới.</p>`:""}</details>`;
-  if(d.items.length) h+=`<div class="ed-list"><div class="ed-cols"><span>Tên món</span><span>Giá (đ)</span><span></span></div>`+d.items.map((it,i)=>`<div class="edit-row" data-i="${i}"><input type="text" data-f="name" value="${esc(it.name)}" placeholder="Tên món" aria-label="Tên món"><input type="number" inputmode="numeric" data-f="price" value="${esc(it.price)}" min="0" step="1000" placeholder="Giá" aria-label="Giá"><button class="icon-btn" data-act="delRow" aria-label="Xoá món">×</button></div>`).join("")+`</div>`;
+  if(d.items.length) h+=`<div class="ed-list"><div class="ed-cols"><span>Tên món</span><span>Giá (đ)</span><span></span></div>`+d.items.map((it,i)=>`<div class="edit-row" data-i="${i}"><input type="text" data-f="name" value="${esc(it.name)}" placeholder="Tên món" aria-label="Tên món"><input type="number" inputmode="numeric" data-f="price" class="${it.name&&!(+it.price)?"warn":""}" value="${esc(it.price)}" min="0" step="1000" placeholder="Giá" aria-label="Giá"><button class="icon-btn" data-act="delRow" aria-label="Xoá món">×</button></div>`).join("")+`</div>`;
   h+=`<button class="add-row press" data-act="addRow">＋ Thêm món</button></section>`;
   h+=`<section class="card step"><h3><i>3</i>Ảnh & lời nhắn<span>không bắt buộc</span></h3>
     <div class="thumbs left">${imgsHtml(shownImgs,"Ảnh")}<label class="add-img" for="imgIn" title="Thêm ảnh menu">📷<small>Thêm ảnh</small></label></div>
@@ -562,6 +609,78 @@ function editorView(){
   return h;
 }
 
+/* Quét ảnh menu: đọc chữ ngay trên máy bằng Tesseract.js (miễn phí, mã nguồn mở, không gửi ảnh đi đâu),
+   rồi tách món + giá. Lần đầu tải bộ đọc tiếng Việt (~7 MB), các lần sau trình duyệt dùng lại. */
+const OCR_JS = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+const OCR_SRI = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
+let ocrP=null;
+function ocrWorker(onProgress){
+  ocrP ||= loadScript(OCR_JS,OCR_SRI).then(()=>window.Tesseract.createWorker("vie",1,{
+    workerPath:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+    corePath:"https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
+    langPath:"https://tessdata.projectnaptha.com/4.0.0",
+    logger:m=>ocrWorker.onProgress?.(m)
+  })).catch(e=>{ ocrP=null; throw e; });
+  ocrWorker.onProgress=onProgress;
+  return ocrP;
+}
+// Làm rõ ảnh cho OCR: ảnh xám + tăng tương phản (chữ trắng trên nền màu, chữ đỏ trên nền nhạt dễ đọc hơn)
+function ocrPrep(dataUrl){
+  return new Promise((res,rej)=>{
+    const img=new Image();
+    img.onload=()=>{
+      const c=document.createElement("canvas"); c.width=img.width; c.height=img.height;
+      const g=c.getContext("2d"); g.drawImage(img,0,0);
+      const d=g.getImageData(0,0,c.width,c.height), p=d.data;
+      for(let i=0;i<p.length;i+=4){ const y=0.299*p[i]+0.587*p[i+1]+0.114*p[i+2], v=Math.max(0,Math.min(255,(y-128)*1.6+128)); p[i]=p[i+1]=p[i+2]=v; }
+      g.putImageData(d,0,0); res(c.toDataURL("image/png"));
+    };
+    img.onerror=()=>rej(new Error("Ảnh không đọc được")); img.src=dataUrl;
+  });
+}
+function scanStatus(text){ const b=document.querySelector(".scan b"); if(b) b.textContent=text; }
+// Gemini (qua Worker) đọc ảnh chuẩn hơn; không gọi được (chưa cài key, hết lượt free, mất mạng) thì đọc bằng OCR trên máy
+async function scanWithGemini(img){
+  scanStatus("Gemini đang đọc menu…");
+  const j=await pushApi("/scan-menu",{image:img});
+  return { items:(j.items||[]).map(i=>({id:uidShort(),name:i.name,price:i.price})), sides:j.sides||[], date:j.date||"", via:"gemini" };
+}
+async function scanWithOcr(img){
+  const w=await ocrWorker(m=>{
+    const pct=Math.round((m.progress||0)*100);
+    scanStatus(m.status==="recognizing text" ? `Đang đọc chữ… ${pct}%` : /load|download|initializ/i.test(m.status||"") ? `Đang tải bộ đọc tiếng Việt… ${pct}%` : "Đang chuẩn bị…");
+  });
+  const {data}=await w.recognize(await ocrPrep(img));
+  S.ocrText=data.text||"";
+  return { items:parseMenuText(S.ocrText,{ocr:true}), sides:[], date:"", via:"ocr" };
+}
+async function scanMenuImage(file){
+  if(S.scanning) return;
+  S.scanning=true; render();
+  try{
+    const keepImg=await compressImage(file);
+    let r=null, why="";
+    // Ảnh gửi Gemini vừa đủ nét (~0,5 MB) để Worker gói Free xử lý kịp
+    if(PUSH_WORKER_URL){ try{ r=await scanWithGemini(await compressImage(file,1600,0.85)); }catch(e){ why=e.message||"lỗi"; console.warn("gemini:",e); } }
+    if(!r || !r.items.length){ if(r && !why) why="Gemini không thấy món nào"; r=await scanWithOcr(await compressImage(file,2000,0.9)); }
+    if(!S.editing) return; // admin đã thoát màn soạn
+    // Ảnh vừa quét cũng là ảnh menu gốc cho mọi người xem
+    const imgs=[...(S.imgDraft ?? (S.draft.from===dayKey() ? currentImages() : null) ?? []), keepImg].slice(-3);
+    S.imgDraft = JSON.stringify(imgs).length>850000 ? [keepImg] : imgs;
+    const items=r.items;
+    if(!items.length){ toast((why?`Gemini: ${why}. `:"")+"Chưa tách được món nào. Sửa chữ đọc được bên dưới rồi bấm Đọc menu."); return; }
+    const cur=S.draft.items.filter(i=>String(i.name||"").trim());
+    if(cur.length && !confirm(`Đọc được ${items.length} món.\nOK: thay ${cur.length} món đang có.\nHuỷ: thêm vào cuối danh sách.`)) S.draft.items=[...cur,...items];
+    else S.draft.items=items;
+    if(r.sides.length && !S.draft.note.trim()) S.draft.note=`Kèm: ${r.sides.join(", ")}`.slice(0,300);
+    const zero=items.filter(i=>!i.price).length;
+    let msg=`Đọc được ${items.length} món`+(r.via==="ocr"?" (đọc trên máy, dễ sai chữ)":"")+"."+(zero?` ${zero} món chưa rõ giá, sửa ô viền vàng.`:" Kiểm tra lại trước khi đăng.");
+    if(r.via==="ocr" && why) msg+=` (Gemini: ${why})`;
+    if(r.date && r.date!==S.draft.day) msg+=` Ảnh ghi ngày ${ddmm(r.date)}, menu đang soạn cho ${ddmm(S.draft.day)}.`;
+    toast(msg);
+  }catch(err){ toast("Chưa quét được: "+(err.message||"lỗi mạng")); console.warn("scan:",err); }
+  finally{ S.scanning=false; render(); }
+}
 // Bản nháp menu: sửa menu đang có, hoặc tạo menu cho ngày khác (ngày mai…)
 function menuDraft(){ return { from:dayKey(), day:dayKey(), closeAt:closeAt(), items:(S.menu?.items||[]).map(i=>({...i})), note:S.menu?.note||"" }; }
 function newDraft(day){
@@ -592,6 +711,7 @@ $("#view").addEventListener("input",e=>{
 $("#view").addEventListener("change",async e=>{
   const t=e.target;
   if(t.dataset.s){ S.setDraft[t.dataset.s]=t.value.trim(); S.setDirty=true; }
+  if(t.id==="scanIn" && t.files?.[0]){ const f=t.files[0]; t.value=""; await scanMenuImage(f); return; }
   if(t.id==="imgIn"){
     try{
       const list=[...(S.imgDraft ?? (S.draft?.from===dayKey() ? currentImages() : null) ?? [])];
@@ -620,10 +740,10 @@ $("#view").addEventListener("click",async e=>{
     else if(act==="addRow"){ S.draft.items.push({id:uidShort(),name:"",price:0}); S.editing=true; render(); const r=document.querySelectorAll('.edit-row input[data-f="name"]'); r[r.length-1]?.focus(); }
     else if(act==="delRow"){ S.draft.items.splice(+b.closest(".edit-row").dataset.i,1); S.editing=true; render(); }
     else if(act==="clearImgs"){ S.imgDraft=[]; render(); }
-    else if(act==="parse"){ const items=parseMenuText($("#menuText").value); if(items.length){ S.draft.items=items; S.editing=true; toast(`Đọc được ${items.length} món. Kiểm tra lại trước khi đăng.`); render(); } else toast("Không tìm thấy món có giá. Mỗi dòng cần có tên món và giá."); }
+    else if(act==="parse"){ const items=parseMenuText($("#menuText").value,{ocr:!!S.ocrText}); if(items.length){ S.draft.items=items; S.editing=true; toast(`Đọc được ${items.length} món. Kiểm tra lại trước khi đăng.`); render(); } else toast("Không tìm thấy món có giá. Mỗi dòng cần có tên món và giá."); }
     else if(act==="publishMenu"){ await publishMenu(); }
-    else if(act==="newMenu"){ S.draft=newDraft(); S.editing=true; S.imgDraft=null; render(); window.scrollTo({top:0}); }
-    else if(act==="editMenu"){ S.draft=menuDraft(); S.editing=true; S.imgDraft=null; render(); window.scrollTo({top:0}); }
+    else if(act==="newMenu"){ S.ocrText=""; S.draft=newDraft(); S.editing=true; S.imgDraft=null; render(); window.scrollTo({top:0}); }
+    else if(act==="editMenu"){ S.ocrText=""; S.draft=menuDraft(); S.editing=true; S.imgDraft=null; render(); window.scrollTo({top:0}); }
     else if(act==="cancelDraft"){ S.editing=false; S.imgDraft=null; render(); window.scrollTo({top:0}); }
     else if(act==="insVar"){
       const ta=$("#remindTpl"); if(!ta) return;
@@ -896,11 +1016,11 @@ async function pushToken(){
 }
 // Lưu token vào pushTokens/{token}: chỉ n8n (service account) đọc được, không ai khác thấy
 /* Gọi Cloudflare Worker gửi thông báo (kèm ID token để Worker biết ai gọi) */
-async function pushApi(path){
+async function pushApi(path,body){
   if(!PUSH_WORKER_URL) throw new Error("chưa cấu hình PUSH_WORKER_URL trong config.js");
   if(!auth.currentUser) throw new Error("đang đăng nhập, thử lại sau giây lát");
   const t=await auth.currentUser.getIdToken();
-  const r=await fetch(PUSH_WORKER_URL.replace(/\/+$/,"")+path,{method:"POST",headers:{authorization:"Bearer "+t}});
+  const r=await fetch(PUSH_WORKER_URL.replace(/\/+$/,"")+path,{method:"POST",headers:{authorization:"Bearer "+t,...(body?{"content-type":"application/json"}:{})},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));
   if(!r.ok) throw new Error(j.error||("lỗi "+r.status));
   return j;
