@@ -5,12 +5,13 @@ import { firebaseConfig, ALLOWED_DOMAIN, APP_CHECK_SITE_KEY, VAPID_KEY, PUSH_WOR
 
 performance.mark?.("app:start"); // đo tốc độ mở app (DevTools → Performance)
 const TZ = "Asia/Ho_Chi_Minh";
+// [tên, BIN, mã ngân hàng (dùng cho ba= của VietQR deeplink), appId của app (dl.vietqr.io) hoặc ""]
 const BANKS = [
-  ["Vietcombank","970436"],["VietinBank","970415"],["BIDV","970418"],["Agribank","970405"],
-  ["Techcombank","970407"],["MB Bank","970422"],["ACB","970416"],["VPBank","970432"],
-  ["TPBank","970423"],["Sacombank","970403"],["VIB","970441"],["HDBank","970437"],
-  ["SHB","970443"],["MSB","970426"],["OCB","970448"],["SeABank","970440"],
-  ["LPBank","970449"],["Eximbank","970431"],["Nam A Bank","970428"],["BVBank / Timo","970454"],["Cake by VPBank","546034"]
+  ["Vietcombank","970436","vcb","vcb"],["VietinBank","970415","icb","icb"],["BIDV","970418","bidv","bidv"],["Agribank","970405","vba","vba"],
+  ["Techcombank","970407","tcb","tcb"],["MB Bank","970422","mb","mb"],["ACB","970416","acb","acb"],["VPBank","970432","vpb","vpb"],
+  ["TPBank","970423","tpb","tpb"],["Sacombank","970403","stb",""],["VIB","970441","vib","vib-2"],["HDBank","970437","hdb","hdb"],
+  ["SHB","970443","shb","shb"],["MSB","970426","msb",""],["OCB","970448","ocb","ocb"],["SeABank","970440","seab","seab"],
+  ["LPBank","970449","lpb","lpb"],["Eximbank","970431","eib","eib"],["Nam A Bank","970428","nab","nab"],["BVBank / Timo","970454","vccb","timo"],["Cake by VPBank","546034","cake","cake"]
 ];
 const WEEKDAYS = ["Chủ nhật","Thứ hai","Thứ ba","Thứ tư","Thứ năm","Thứ sáu","Thứ bảy"];
 
@@ -319,6 +320,28 @@ async function loadImages(){
   }catch(e){ console.warn("menuImages:",e.code||e); }
   S.imagesLoading=false;
 }
+/* Nút mở app ngân hàng (deeplink dl.vietqr.io, điền sẵn nếu app hỗ trợ) và MoMo */
+function payApps(st,bank,amount,info){
+  const apps=BANKS.filter(b=>b[3]), mine=lsGet("bankApp")||"";
+  const app=apps.find(b=>b[3]===mine);
+  let bankBtn;
+  // Kiểm tra lại dữ liệu từ Firestore trước khi đưa vào link (không tin dữ liệu đã lưu)
+  const am=Math.round(+amount), safe=bank && /^\d{4,19}$/.test(String(st.accountNo||"")) && Number.isFinite(am) && am>0 && am<1e9;
+  if(app && safe){
+    const q=new URLSearchParams({app:app[3],ba:`${st.accountNo}@${bank[2]}`,am:String(am),tn:ascii(info).slice(0,25),url:location.origin+location.pathname});
+    if(st.accountName) q.set("bn",ascii(st.accountName).slice(0,50));
+    bankBtn=`<a class="btn small press" href="https://dl.vietqr.io/pay?${q}" target="_blank" rel="noopener noreferrer">🏦 Mở ${esc(app[0])}</a>`;
+  } else bankBtn=`<span class="btn small" aria-disabled="true" style="opacity:.45;box-shadow:none">🏦 Mở app ngân hàng</span>`;
+  // Đã chọn app (lưu trên máy) thì ẩn ô chọn, chỉ hiện link "Đổi"
+  const pick=!app||S.pickBankApp;
+  return `<div class="pay-apps">
+    ${pick?`<label class="pay-pick"><span>App ngân hàng của bạn</span>
+      <select id="bankApp"><option value="">Chọn app…</option>${apps.map(b=>`<option value="${b[3]}"${b[3]===mine?" selected":""}>${esc(b[0])}</option>`).join("")}</select></label>`
+    :`<p class="pay-cur">App ngân hàng: <b>${esc(app[0])}</b> <button class="link" data-act="pickBankApp" style="padding:0">Đổi</button></p>`}
+    <div class="pay-btns">${bankBtn}<a class="btn small momo press" href="momo://app">💜 Mở MoMo</a></div>
+    <p class="hint">App chưa tự điền thì dùng nút Chép ở trên, hoặc quét mã QR trong app.</p>
+  </div>`;
+}
 function ticketView(d){
   const st=S.settings||{}, bank=BANKS.find(b=>b[1]===st.bankBin);
   const info=ascii(`COM ${dayKey().slice(8,10)}${dayKey().slice(5,7)} ${S.myName}`).slice(0,25);
@@ -334,7 +357,7 @@ function ticketView(d){
           ${st.accountName?`<div><dt>Chủ tài khoản</dt><dd>${esc(st.accountName)}</dd></div>`:""}
           <div><dt>Nội dung</dt><dd>${esc(info)}<button class="copy" data-act="copyInfo" data-v="${esc(info)}">Chép</button></dd></div>
         </dl>
-      </div>`;
+      </div>${payApps(st,bank,d.total,info)}`;
     } else pay=`<p class="t-note">Admin chưa nhập tài khoản nhận tiền nên chưa có mã QR.</p>`;
   }
   const status = d.paid ? `<span class="chip">Đã thanh toán</span>` : d.paidClaim ? `<span class="chip wait">Chờ admin xác nhận</span>` : `<span class="chip no">Chưa thanh toán</span>`;
@@ -711,6 +734,7 @@ $("#view").addEventListener("input",e=>{
 $("#view").addEventListener("change",async e=>{
   const t=e.target;
   if(t.dataset.s){ S.setDraft[t.dataset.s]=t.value.trim(); S.setDirty=true; }
+  if(t.id==="bankApp"){ lsSet("bankApp",t.value||null); S.pickBankApp=false; render(); return; }
   if(t.id==="scanIn" && t.files?.[0]){ const f=t.files[0]; t.value=""; await scanMenuImage(f); return; }
   if(t.id==="imgIn"){
     try{
@@ -734,6 +758,7 @@ $("#view").addEventListener("click",async e=>{
     else if(act==="cancel"){ if(confirm(`Huỷ đơn ${dayWord(dayKey())}?`)){ await deleteDoc(orderRef(S.uid)); S.cartDirty=false; toast("Đã huỷ đơn"); } }
     else if(act==="copyAcc"){ copy(S.settings?.accountNo||""); }
     else if(act==="copyInfo"){ copy(b.dataset.v||""); }
+    else if(act==="pickBankApp"){ S.pickBankApp=true; render(); }
     else if(act==="csv"){ await downloadCsv(); }
     else if(act==="copyStore"){ copy(storeMessage()); }
     else if(act==="togglePaid"){ const uid=b.dataset.uid, cur=S.orders[uid]; if(cur) await updateDoc(orderRef(uid),{paid:!cur.paid}); }
