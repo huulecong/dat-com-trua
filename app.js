@@ -11,8 +11,11 @@ const BANKS = [
   ["Techcombank","970407","tcb","tcb"],["MB Bank","970422","mb","mb"],["ACB","970416","acb","acb"],["VPBank","970432","vpb","vpb"],
   ["TPBank","970423","tpb","tpb"],["Sacombank","970403","stb",""],["VIB","970441","vib","vib-2"],["HDBank","970437","hdb","hdb"],
   ["SHB","970443","shb","shb"],["MSB","970426","msb",""],["OCB","970448","ocb","ocb"],["SeABank","970440","seab","seab"],
-  ["LPBank","970449","lpb","lpb"],["Eximbank","970431","eib","eib"],["Nam A Bank","970428","nab","nab"],["BVBank / Timo","970454","vccb","timo"],["Cake by VPBank","546034","cake","cake"]
+  ["LPBank","970449","lpb","lpb"],["Eximbank","970431","eib","eib"],["Nam A Bank","970428","nab",""],["BVBank / Timo","970454","vccb","timo"],["Cake by VPBank","546034","cake","cake"]
 ];
+// App tự điền sẵn STK + số tiền + nội dung khi mở qua dl.vietqr.io (theo api.vietqr.io/v2/*-app-deeplinks, autofill=1).
+// Các app khác chỉ mở app, người dùng phải tự nhập hoặc quét ảnh QR.
+const AUTOFILL = new Set(["icb","bidv","acb","ocb","mb"]);
 const WEEKDAYS = ["Chủ nhật","Thứ hai","Thứ ba","Thứ tư","Thứ năm","Thứ sáu","Thứ bảy"];
 
 /* ---------- helpers ---------- */
@@ -60,6 +63,25 @@ function vietqr(bin,acc,amount,info){
 function qrSvg(text){
   if(typeof window.qrcode!=="function") return null;
   try{ const q=window.qrcode(0,"M"); q.addData(text); q.make(); return q.createSvgTag({cellSize:4,margin:0,scalable:true}); }catch(e){ return null; }
+}
+
+/* Lưu mã QR thành ảnh PNG để quét từ thư viện ảnh trong MoMo / app ngân hàng */
+async function saveQr(){
+  const svg=$(".qr-box svg"); if(!svg){ toast("Chưa có mã QR"); return; }
+  const src=new XMLSerializer().serializeToString(svg);
+  const img=new Image(); img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(src);
+  try{ await img.decode(); }catch(e){ toast("Không tạo được ảnh QR"); return; }
+  const size=720, pad=48, c=document.createElement("canvas"); c.width=c.height=size;
+  const g=c.getContext("2d"); g.fillStyle="#fff"; g.fillRect(0,0,size,size); g.imageSmoothingEnabled=false;
+  g.drawImage(img,pad,pad,size-2*pad,size-2*pad);
+  const blob=await new Promise(r=>c.toBlob(r,"image/png")); if(!blob){ toast("Không tạo được ảnh QR"); return; }
+  const file=new File([blob],`qr-chuyen-khoan-${dayKey()}.png`,{type:"image/png"});
+  // Điện thoại: mở bảng chia sẻ (có "Lưu hình ảnh"); máy tính: tải file
+  if(navigator.canShare?.({files:[file]})){
+    try{ await navigator.share({files:[file]}); return; }catch(e){ if(e.name==="AbortError") return; }
+  }
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=file.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000); toast("Đã lưu ảnh QR");
 }
 
 /* Đọc menu dạng chữ: "Cơm gà 35k", "Cơm sườn 40.000".
@@ -330,16 +352,17 @@ function payApps(st,bank,amount,info){
   if(app && safe){
     const q=new URLSearchParams({app:app[3],ba:`${st.accountNo}@${bank[2]}`,am:String(am),tn:ascii(info).slice(0,25),url:location.origin+location.pathname});
     if(st.accountName) q.set("bn",ascii(st.accountName).slice(0,50));
-    bankBtn=`<a class="btn small press" href="https://dl.vietqr.io/pay?${q}" target="_blank" rel="noopener noreferrer">🏦 Mở ${esc(app[0])}</a>`;
+    bankBtn=`<a class="btn small press" href="https://dl.vietqr.io/pay?${q}" target="_blank" rel="noopener noreferrer" data-act="openPay" data-auto="${AUTOFILL.has(app[3])?1:""}" data-v="${esc(info)}">🏦 Mở ${esc(app[0])}</a>`;
   } else bankBtn=`<span class="btn small" aria-disabled="true" style="opacity:.45;box-shadow:none">🏦 Mở app ngân hàng</span>`;
   // Đã chọn app (lưu trên máy) thì ẩn ô chọn, chỉ hiện link "Đổi"
   const pick=!app||S.pickBankApp;
   return `<div class="pay-apps">
     ${pick?`<label class="pay-pick"><span>App ngân hàng của bạn</span>
-      <select id="bankApp"><option value="">Chọn app…</option>${apps.map(b=>`<option value="${b[3]}"${b[3]===mine?" selected":""}>${esc(b[0])}</option>`).join("")}</select></label>`
+      <select id="bankApp"><option value="">Chọn app…</option>${apps.map(b=>`<option value="${b[3]}"${b[3]===mine?" selected":""}>${esc(b[0])}${AUTOFILL.has(b[3])?" (tự điền)":""}</option>`).join("")}</select></label>`
     :`<p class="pay-cur">App ngân hàng: <b>${esc(app[0])}</b> <button class="link" data-act="pickBankApp" style="padding:0">Đổi</button></p>`}
-    <div class="pay-btns">${bankBtn}<a class="btn small momo press" href="momo://app">💜 Mở MoMo</a></div>
-    <p class="hint">App chưa tự điền thì dùng nút Chép ở trên, hoặc quét mã QR trong app.</p>
+    <div class="pay-btns">${bankBtn}<a class="btn small momo press" href="momo://app" data-act="openPay" data-v="${esc(info)}">💜 Mở MoMo</a></div>
+    <button class="btn small block press" data-act="saveQr">📥 Lưu ảnh QR</button>
+    <p class="hint">${app&&AUTOFILL.has(app[3])?`${esc(app[0])} sẽ tự điền STK, số tiền và nội dung.`:`MoMo${app?` và ${esc(app[0])}`:""} chưa hỗ trợ tự điền: bấm <b>Lưu ảnh QR</b>, rồi trong app chọn <b>Quét mã → chọn ảnh</b> để tự điền đủ thông tin. Nội dung CK cũng được chép sẵn khi bấm mở app.`}</p>
   </div>`;
 }
 function ticketView(d){
@@ -758,6 +781,9 @@ $("#view").addEventListener("click",async e=>{
     else if(act==="cancel"){ if(confirm(`Huỷ đơn ${dayWord(dayKey())}?`)){ await deleteDoc(orderRef(S.uid)); S.cartDirty=false; toast("Đã huỷ đơn"); } }
     else if(act==="copyAcc"){ copy(S.settings?.accountNo||""); }
     else if(act==="copyInfo"){ copy(b.dataset.v||""); }
+    // Không chặn mở link: chép sẵn nội dung CK cho app không tự điền
+    else if(act==="openPay"){ if(!b.dataset.auto) copy(b.dataset.v||""); }
+    else if(act==="saveQr"){ saveQr(); }
     else if(act==="pickBankApp"){ S.pickBankApp=true; render(); }
     else if(act==="csv"){ await downloadCsv(); }
     else if(act==="copyStore"){ copy(storeMessage()); }
