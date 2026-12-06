@@ -408,12 +408,14 @@ function ticketView(d){
 /* Giá thật của một bữa = số lượng × giá trong menu của chính ngày đó. KHÔNG tin "total" / "price" lưu trong đơn:
    người dùng tự ghi đơn nên có thể sửa thành 0đ. Menu các ngày cũ tải một lần mỗi phiên (chỉ những ngày còn nợ). */
 const menuCache=new Map(), menuLoading=new Map();
-const menuOf = day => day===dayKey() && S.loaded.menu ? S.menu : menuCache.get(day); // undefined = chưa tải, null = không có menu
+const menuOf = day => day===dayKey() && S.menu ? S.menu : menuCache.get(day); // undefined = chưa tải, null = không có menu
+// Bản giá lưu lúc admin xoá menu (cùng collection menus, ID không phải dạng ngày nên không ai nhầm là menu đang mở)
+const priceDoc = day => doc(fs,"menus",day+"-prices");
 function loadMenus(days){
   const need=[...new Set(days)].filter(d=>isDayKey(d) && menuOf(d)===undefined);
   return Promise.all(need.map(d=>{
     if(!menuLoading.has(d)) menuLoading.set(d,getDoc(doc(fs,"menus",d))
-      .then(x=>menuCache.set(d,x.exists()?x.data():null))
+      .then(async x=>{ if(x.exists()) return menuCache.set(d,x.data()); const p=await getDoc(priceDoc(d)); menuCache.set(d,p.exists()?p.data():null); })
       .catch(e=>{ console.warn("menu "+d+":",e.code||e); menuCache.set(d,null); })
       .finally(()=>menuLoading.delete(d)));
     return menuLoading.get(d);
@@ -425,7 +427,7 @@ const toInt = v => Math.max(0,Math.round(+v||0));
 function costOf(o){
   const items=Array.isArray(o?.items)?o.items.filter(i=>i&&typeof i==="object"):[], m=menuOf(o?.day);
   const stored=items.reduce((a,i)=>a+toInt(i.price)*toInt(i.qty),0);
-  if(!m) return {total:stored, pending:m===undefined, bad:stored!==toInt(o?.total)}; // menu đã bị xoá: tính theo giá lưu trong đơn
+  if(!m) return {total:stored, pending:m===undefined, bad:stored!==toInt(o?.total)}; // menu xoá từ trước bản này (chưa có bản giá): đành theo giá lưu trong đơn
   const byId=new Map((m.items||[]).map(i=>[i.id,i]));
   const total=items.reduce((a,i)=>{ const x=byId.get(i.id); return a+(x?toInt(x.price)*toInt(i.qty):0); },0);
   return {total, bad:total!==toInt(o?.total)};
@@ -1407,6 +1409,7 @@ async function publishMenu(){
     const imgs = (S.imgDraft ?? (same||moving ? currentImages() : []))?.filter(safeImg) ?? null;
     const menu={date:day,items,note:S.draft.note.trim().slice(0,300),status:same?(S.menu.status||"auto"):"auto",postedAt:Date.now(),closeAt:cAt,imageCount:imgs?imgs.length:(S.menu?.imageCount||0)};
     b.set(doc(fs,"menus",day),menu);
+    b.delete(priceDoc(day)); // đăng lại menu cho ngày từng bị xoá: menu mới là chuẩn
     // Ghi ảnh khi admin vừa đổi ảnh, menu ngày mới, hoặc chuyển menu kiểu cũ (ảnh trong doc menu) sang chỗ mới
     if(S.imgDraft || !same || Array.isArray(S.menu?.images)) b.set(doc(fs,"menuImages",day),{images:imgs||[]});
     // Chỉ giữ ảnh của menu đang hiện: đăng menu ngày khác thì xoá ảnh menu cũ (ảnh cần mang theo đã ghi sang ngày mới ở trên)
@@ -1432,6 +1435,8 @@ async function deleteMenu(){
   if(!S.menu || !confirm(`Xoá menu ${dateLabel(day)}?\nMọi người sẽ không thấy menu này nữa. Không hoàn tác được.`)) return;
   const b=writeBatch(fs);
   b.delete(doc(fs,"menus",day)); b.delete(doc(fs,"menuImages",day)); b.delete(doc(fs,"config","current"));
+  // Giữ lại giá để công nợ các đơn của ngày này vẫn tính theo menu, không theo số người dùng tự ghi trong đơn
+  b.set(priceDoc(day),{date:day,deletedAt:Date.now(),items:(S.menu.items||[]).map(i=>({id:String(i.id),name:String(i.name||"").slice(0,120),price:toInt(i.price)}))});
   await b.commit();
   S.editing=false; S.imgDraft=null; toast("Đã xoá menu");
 }
@@ -1569,6 +1574,23 @@ function setAdmin(u,on){
 
 /* ---------- PWA & thông báo ---------- */
 // Service worker: cache để mở nhanh + nhận thông báo đẩy khi app đóng
+/* Bản mới: GitHub Pages cho trình duyệt giữ index.html tới 10 phút, còn app cài trên màn hình chính chỉ "thức dậy"
+   chứ không tải lại trang. Nên mỗi lần mở lại app thì hỏi index.html mới nhất (cache:"reload" cũng làm mới bộ nhớ đệm
+   của trình duyệt); khác phiên bản app.js đang chạy thì tải lại, trừ khi người dùng đang dở tay (giỏ hàng, khảo sát, soạn menu). */
+const APP_V=new URL(import.meta.url).searchParams.get("v");
+let updAt=0;
+async function checkUpdate(){
+  if(!APP_V || Date.now()-updAt<60000) return; updAt=Date.now();
+  try{
+    const r=await fetch("./",{cache:"reload"}); if(!r.ok) return;
+    const v=((await r.text()).match(/app\.js\?v=(\d+)/)||[])[1];
+    if(!v || v===APP_V || sessionStorage.getItem("updTo")===v) return; // đã tải lại cho bản này rồi thì thôi, tránh lặp
+    if(S.cartDirty||S.survey||S.editing||S.busy||editing()){ toast("Có bản mới, đóng hẳn rồi mở lại app để cập nhật"); return; }
+    sessionStorage.setItem("updTo",v); location.reload();
+  }catch(e){ console.warn("update check:",e); }
+}
+document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") checkUpdate(); });
+setTimeout(checkUpdate,4000);
 const swReady = ("serviceWorker" in navigator)
   ? navigator.serviceWorker.register("./sw.js").catch(e=>{ console.warn("sw:",e); return null; })
   : Promise.resolve(null);

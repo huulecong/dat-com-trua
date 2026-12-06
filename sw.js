@@ -1,7 +1,7 @@
 /* Service worker: nhận thông báo đẩy (FCM) khi app đóng + cache để mở app nhanh, dùng được khi mạng yếu.
    Đổi VERSION mỗi lần sửa app.js / index.html để máy người dùng lấy bản mới. */
-const VERSION = "v37";
-const SHELL = ["./", "./index.html", "./boot.js?v=10", "./app.js?v=37", "./config.js?v=9", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/favicon-32.png"];
+const VERSION = "v38";
+const SHELL = ["./", "./index.html", "./boot.js?v=10", "./app.js?v=38", "./config.js?v=9", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/favicon-32.png"];
 
 self.addEventListener("install", e => {
   // Cài lỗi một file cũng không sao: app vẫn chạy bằng mạng
@@ -24,7 +24,12 @@ self.addEventListener("fetch", e => {
     e.respondWith(caches.open(VERSION).then(async c => (await c.match(req)) || fetch(req).then(r => { if (r.ok) c.put(req, r.clone()); return r; })));
     return;
   }
-  e.respondWith(fetch(req).then(r => {
+  // Mở trang: hỏi lại máy chủ (304 nếu không đổi), không dùng index.html trình duyệt giữ sẵn 10 phút (GitHub Pages max-age=600).
+  // Địa chỉ bị chuyển hướng (thiếu dấu / cuối) thì để trình duyệt tự xử lý như cũ (Safari không nhận phản hồi đã chuyển hướng).
+  const get = req.mode === "navigate"
+    ? fetch(req.url, { cache: "no-cache", credentials: "same-origin" }).then(r => r.redirected ? fetch(req) : r).catch(() => fetch(req))
+    : fetch(req);
+  e.respondWith(get.then(r => {
     // Safari từ chối phản hồi có chuyển hướng khi mở trang → chỉ lưu phản hồi thường
     if (r.ok && !r.redirected) { const copy = r.clone(); caches.open(VERSION).then(c => c.put(req.mode === "navigate" ? "./" : req, copy)); }
     return r;
