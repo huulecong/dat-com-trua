@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, initializeFirestore, memoryLocalCache, doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, initializeFirestore, memoryLocalCache, doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch, deleteField, query, where, collectionGroup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, ALLOWED_DOMAIN, APP_CHECK_SITE_KEY, VAPID_KEY, PUSH_WORKER_URL } from "./config.js?v=9";
 
 performance.mark?.("app:start"); // đo tốc độ mở app (DevTools → Performance)
@@ -60,14 +60,17 @@ function vietqr(bin,acc,amount,info){
   const p=tlv("00","01")+tlv("01",amount?"12":"11")+tlv("38",m)+tlv("53","704")+(amount?tlv("54",String(Math.round(amount))):"")+tlv("58","VN")+(info?tlv("62",tlv("08",info.slice(0,25))):"")+"6304";
   return p+crc16(p);
 }
+// Nội dung CK: một bữa "COM 0612 TEN", trả gộp "CONG NO TEN" (tối đa 25 ký tự)
+const dayInfo = day => ascii(`COM ${day.slice(8,10)}${day.slice(5,7)} ${S.myName}`).slice(0,25);
+const debtInfo = () => ascii(`CONG NO ${S.myName}`).slice(0,25);
 function qrSvg(text){
   if(typeof window.qrcode!=="function") return null;
   try{ const q=window.qrcode(0,"M"); q.addData(text); q.make(); return q.createSvgTag({cellSize:4,margin:0,scalable:true}); }catch(e){ return null; }
 }
 
 /* Lưu mã QR thành ảnh PNG để quét từ thư viện ảnh trong MoMo / app ngân hàng */
-async function saveQr(){
-  const svg=$(".qr-box svg"); if(!svg){ toast("Chưa có mã QR"); return; }
+async function saveQr(btn){
+  const svg=btn?.closest("section")?.querySelector(".qr-box svg") || $(".qr-box svg"); if(!svg){ toast("Chưa có mã QR"); return; }
   const src=new XMLSerializer().serializeToString(svg);
   const img=new Image(); img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(src);
   try{ await img.decode(); }catch(e){ toast("Không tạo được ảnh QR"); return; }
@@ -199,10 +202,15 @@ function isLocked(){
 }
 // Tên món và giá lấy theo menu (không tin số liệu người dùng tự ghi), tổng tiền tính lại.
 // Món không còn trong menu (admin đã bỏ / đổi sang menu khác) thì không tính.
+// Dữ liệu đơn do người dùng ghi: phần tử lỗi (null, chuỗi, id "__proto__"…) bị bỏ qua, không làm hỏng trang.
 function normOrder(uid,x){
-  if(!Array.isArray(x?.items)) return null;
-  const byId=Object.fromEntries((S.menu?.items||[]).map(i=>[i.id,i]));
-  const items=x.items.map(i=>{ const m=byId[i.id]; const qty=Math.max(0,Math.round(+i.qty||0)); return m?{id:i.id,name:m.name,price:m.price,qty}:null; }).filter(i=>i&&i.qty>0);
+  if(!x || typeof x!=="object" || !Array.isArray(x.items)) return null;
+  const byId=new Map((S.menu?.items||[]).map(i=>[i.id,i]));
+  const items=x.items.map(i=>{
+    if(!i || typeof i!=="object" || typeof i.id!=="string") return null;
+    const m=byId.get(i.id), qty=Math.max(0,Math.round(+i.qty||0));
+    return m&&qty?{id:i.id,name:m.name,price:m.price,qty}:null;
+  }).filter(Boolean);
   if(!items.length) return null;
   return {...x,uid,items,total:items.reduce((a,i)=>a+i.qty*i.price,0)};
 }
@@ -262,7 +270,7 @@ function render(){
   if(!S.authUser){ v.innerHTML=signInView(); $("#bar").hidden=true; return; }
   document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected", String(b.dataset.tab===S.tab)));
   $("#adminTab").hidden=!S.isAdmin;
-  const body = S.tab==="order" ? orderView() : S.tab==="summary" ? summaryView() : adminView();
+  const body = S.tab==="order" ? orderView() : S.tab==="summary" ? summaryView() : S.tab==="me" ? meView() : adminView();
   v.innerHTML = loadErrBanner() + body;
   updateBar(); renderHeader();
 }
@@ -293,7 +301,7 @@ function orderView(){
     <p class="hero-k">${esc(dateLabel())}</p><h1>${title}</h1>
     <span class="status" id="clock"><span class="dot"></span><span id="clockText"></span></span></section>`;
   if(!S.menu || !(S.menu.items||[]).length){
-    return hero(`Menu đang được chuẩn bị`,"⏳")
+    return hero(`Menu đang được chuẩn bị`,"⏳") + debtHint()
       + `<div class="empty"><div class="art">🍳</div><h3>Chưa có menu</h3><p>${S.isAdmin?"Đăng menu để mọi người bắt đầu chọn món.":"Có menu là trang này tự cập nhật, không cần tải lại."}</p>${S.isAdmin?`<button class="btn press" data-act="goAdmin">Đăng menu</button>`:""}</div>${notifyPanel()}`;
   }
   const locked=isLocked() && !S.isAdmin;
@@ -302,8 +310,10 @@ function orderView(){
   if(S.menu.note) h+=`<p class="note"><span aria-hidden="true">📣</span><span>${esc(S.menu.note)}</span></p>`;
   if(locked) h+=`<p class="note lock"><span aria-hidden="true">🔒</span><span>Đã chốt đơn. Muốn đổi món thì nhắn admin.</span></p>`;
   h+=notifyPanel();
+  h+=debtHint();
   if(saved && saved.items?.length) h+=ticketView(saved);
   const imgCount=S.menu.imageCount ?? (S.menu.images||[]).length;
+  h+=suggestCard(locked);
   h+=`<div class="sec"><h2>${saved?"Đổi món":`Menu ${esc(dayWord(dayKey()))}`}</h2><span>${S.menu.items.length} món</span></div>`;
   h+=`<ul class="menu">`;
   S.menu.items.forEach((it,idx)=>{
@@ -365,35 +375,46 @@ function payApps(st,bank,amount,info){
     <p class="hint">${app&&AUTOFILL.has(app[3])?`${esc(app[0])} sẽ tự điền STK, số tiền và nội dung.`:`MoMo${app?` và ${esc(app[0])}`:""} chưa hỗ trợ tự điền: bấm <b>Lưu ảnh QR</b>, rồi trong app chọn <b>Quét mã → chọn ảnh</b> để tự điền đủ thông tin. Nội dung CK cũng được chép sẵn khi bấm mở app.`}</p>
   </div>`;
 }
-function ticketView(d){
+// Mã QR + thông tin chuyển khoản + nút mở app (dùng cho một bữa và cho trả gộp)
+function payBlock(amount,info){
   const st=S.settings||{}, bank=BANKS.find(b=>b[1]===st.bankBin);
-  const info=ascii(`COM ${dayKey().slice(8,10)}${dayKey().slice(5,7)} ${S.myName}`).slice(0,25);
-  let pay="";
-  if(!d.paid){
-    if(st.bankBin && st.accountNo){
-      const svg=qrSvg(vietqr(st.bankBin,st.accountNo,d.total,info));
-      pay=`<div class="pay">
-        <div class="qr-box">${svg||`<p>Chưa hiện được mã QR, chuyển khoản theo thông tin bên cạnh.</p>`}</div>
-        <dl>
-          <div><dt>Ngân hàng</dt><dd>${esc(bank?bank[0]:st.bankBin)}</dd></div>
-          <div><dt>Số tài khoản</dt><dd class="num">${esc(st.accountNo)}<button class="copy" data-act="copyAcc">Chép</button></dd></div>
-          ${st.accountName?`<div><dt>Chủ tài khoản</dt><dd>${esc(st.accountName)}</dd></div>`:""}
-          <div><dt>Nội dung</dt><dd>${esc(info)}<button class="copy" data-act="copyInfo" data-v="${esc(info)}">Chép</button></dd></div>
-        </dl>
-      </div>${payApps(st,bank,d.total,info)}`;
-    } else pay=`<p class="t-note">Admin chưa nhập tài khoản nhận tiền nên chưa có mã QR.</p>`;
-  }
+  if(!st.bankBin || !st.accountNo) return `<p class="t-note">Admin chưa nhập tài khoản nhận tiền nên chưa có mã QR.</p>`;
+  const svg=qrSvg(vietqr(st.bankBin,st.accountNo,amount,info));
+  return `<div class="pay">
+      <div class="qr-box">${svg||`<p>Chưa hiện được mã QR, chuyển khoản theo thông tin bên cạnh.</p>`}</div>
+      <dl>
+        <div><dt>Ngân hàng</dt><dd>${esc(bank?bank[0]:st.bankBin)}</dd></div>
+        <div><dt>Số tài khoản</dt><dd class="num">${esc(st.accountNo)}<button class="copy" data-act="copyAcc">Chép</button></dd></div>
+        ${st.accountName?`<div><dt>Chủ tài khoản</dt><dd>${esc(st.accountName)}</dd></div>`:""}
+        <div><dt>Nội dung</dt><dd>${esc(info)}<button class="copy" data-act="copyInfo" data-v="${esc(info)}">Chép</button></dd></div>
+      </dl>
+    </div>${payApps(st,bank,amount,info)}`;
+}
+function ticketView(d){
+  const pay = d.paid ? "" : payBlock(d.total,dayInfo(dayKey()));
   const status = d.paid ? `<span class="chip">Đã thanh toán</span>` : d.paidClaim ? `<span class="chip wait">Chờ admin xác nhận</span>` : `<span class="chip no">Chưa thanh toán</span>`;
   const n=d.items.reduce((a,i)=>a+i.qty,0);
   const claim = (!d.paid && !d.paidClaim) ? `<button class="btn block press" data-act="claimPaid">✅ Tôi đã chuyển khoản</button>` : "";
   const cancel = (!isLocked()||S.isAdmin) ? `<button class="link muted" data-act="cancel">Huỷ đơn</button>` : "";
   return `<section class="ticket" aria-label="Đơn của bạn">
-    <div class="t-head"><div><p class="t-title">Đơn của bạn · ${n} phần</p><p class="t-total num">${money(d.total)}</p></div>${status}</div>
+    <div class="t-head"><div><p class="t-title">Đơn của bạn · ${n} phần${d.auto?` · 🤖 tự đặt`:""}</p><p class="t-total num">${money(d.total)}</p></div>${status}</div>
     <ul class="lines">${d.items.map(i=>`<li><span>${i.qty} × ${esc(i.name)}</span><span class="num">${money(i.price*i.qty)}</span></li>`).join("")}</ul>
     ${d.note?`<p class="t-note">📝 ${esc(d.note)}</p>`:""}
     ${pay}
     ${claim||cancel?`<div class="t-foot">${claim}${cancel}</div>`:""}
   </section>`;
+}
+/* Công nợ: các bữa chưa trả (mọi ngày), trả gộp một lần bằng nội dung "CONGNO <mã>" */
+function myDebt(){
+  const today=myDay();
+  const list=(S.debt||[]).map(o=>o.day===dayKey()&&today?{...o,total:today.total}:o)
+    .filter(o=>+o.total>0).sort((a,b)=>a.day.localeCompare(b.day));
+  return {list,total:list.reduce((a,o)=>a+(+o.total),0)};
+}
+// Tab Chọn món chỉ nhắc ngắn; trả từng bữa / trả gộp nằm ở tab Cá nhân → Từng bữa
+function debtHint(){
+  const other=myDebt().list.filter(o=>o.day!==dayKey()); if(!other.length) return "";
+  return `<button class="note lock debt-hint press" data-act="goPay"><span aria-hidden="true">💸</span><span>Bạn còn ${other.length} bữa chưa trả (${money(other.reduce((a,o)=>a+(+o.total),0))}) <u>Xem & trả</u></span></button>`;
 }
 function cartTotals(){ let n=0,t=0; for(const it of (S.menu?.items||[])){ const q=S.cart[it.id]||0; n+=q; t+=q*it.price; } return {n,t}; }
 function updateBar(){
@@ -412,6 +433,393 @@ function updateItemRow(id){
   const li=document.querySelector(`.item[data-id="${CSS.escape(id)}"]`); if(!li) return;
   const q=S.cart[id]||0; li.classList.toggle("on",q>0); li.querySelector("output").textContent=q;
 }
+
+/* ---------- tab Cá nhân: báo cáo chi tiêu tháng + khảo sát khẩu vị + gợi ý món ---------- */
+const ymOf = key => key.slice(0,7);
+const monthLabel = ym => `Tháng ${+ym.slice(5)}/${ym.slice(0,4)}`;
+const addMonths = (ym,n) => { const [y,m]=ym.split("-").map(Number), t=new Date(Date.UTC(y,m-1+n,1)); return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth()+1)}`; };
+const monthDays = ym => { const [y,m]=ym.split("-").map(Number), n=new Date(Date.UTC(y,m,0)).getUTCDate(); return Array.from({length:n},(_,i)=>`${ym}-${pad2(i+1)}`); };
+const kShort = n => n>=1e6 ? (n/1e6).toLocaleString("vi-VN",{maximumFractionDigits:1})+"tr" : Math.round(n/1000)+"k";
+/* Lịch sử ăn — tiết kiệm lượt đọc Firestore (gói free 50.000 lượt đọc/ngày):
+   - Dùng tên + giá lưu sẵn trong đơn (giống trả gộp), không đọc lại menu từng ngày.
+   - Ngày đã qua (món + tiền không đổi nữa) giữ trên máy: mở lại báo cáo chỉ đọc vài ngày mới.
+   - Tháng đã xong: admin lưu bản tổng hợp reports/{tháng} + reports/{tháng}/people/{uid} một lần,
+     sau đó ai xem tháng đó cũng chỉ tốn 1 lượt đọc.
+   - Đã trả / chưa trả không lấy từ bản lưu mà từ danh sách "chưa trả" app đang nghe sẵn (S.debt, S.unpaid). */
+function histRow(day,uid,x){
+  if(!x || typeof x!=="object" || !Array.isArray(x.items)) return null;
+  const items=x.items.map(i=>i&&typeof i==="object"?{name:String(i.name||"Món").slice(0,120),price:Math.max(0,Math.round(+i.price||0)),qty:Math.max(0,Math.round(+i.qty||0))}:null).filter(i=>i&&i.qty);
+  if(!items.length) return null;
+  return {day,uid,name:String(x.name||"").slice(0,100),items,note:String(x.note||"").slice(0,300),
+    total:items.reduce((a,i)=>a+i.qty*i.price,0),paid:x.paid===true,paidClaim:x.paidClaim===true,hasUid:typeof x.uid==="string"};
+}
+const HIST_KEEP = { me:200, all:70 }; // số ngày giữ trên máy (cả văn phòng nặng hơn nên giữ ít hơn)
+function histCache(scope){ try{ const c=JSON.parse(lsGet(`hist:${S.uid}:${scope}`)||"null"); return c?.v===1&&c.days?c.days:{}; }catch(e){ return {}; } }
+function histSave(scope,days){
+  const cut=addDays(vnNow().key,-HIST_KEEP[scope]);
+  for(const d of Object.keys(days)) if(d<cut) delete days[d];
+  lsSet(`hist:${S.uid}:${scope}`,JSON.stringify({v:1,days}));
+}
+// Ngày đã chốt hẳn: trước hôm nay và trước ngày đang nhận đơn
+const settledDay = d => d<vnNow().key && d<dayKey();
+async function readArchive(ym,all){
+  const s=await getDoc(all?doc(fs,"reports",ym):doc(fs,"reports",ym,"people",S.uid));
+  if(!s.exists()) return null;
+  return (Array.isArray(s.data().rows)?s.data().rows:[]).map(r=>({...r,uid:r.uid||S.uid,hasUid:true}));
+}
+// Admin: lưu bản tổng hợp tháng đã xong (mỗi người một doc để ai cũng chỉ đọc được của mình)
+async function writeArchive(ym,rows){
+  const strip = r => ({day:r.day,uid:r.uid,name:r.name,items:r.items,note:r.note,total:r.total,paid:r.paid,paidClaim:r.paidClaim});
+  const by={}; for(const r of rows) (by[r.uid] ||= []).push(strip(r));
+  for(const uid of Object.keys(S.users||{})) by[uid] ||= [];
+  const team=rows.map(strip);
+  if(JSON.stringify(team).length>900000) throw new Error("Báo cáo tháng quá lớn để lưu một doc");
+  const wb=writeBatch(fs), at=Date.now();
+  wb.set(doc(fs,"reports",ym),{ym,builtAt:at,rows:team});
+  Object.entries(by).slice(0,450).forEach(([uid,list])=>wb.set(doc(fs,"reports",ym,"people",uid),{ym,builtAt:at,rows:list}));
+  await wb.commit(); lsSet("arch:"+ym,"1");
+}
+// Đơn cũ (trước khi có trường uid) không hiện trong trả gộp: admin bổ sung uid khi đọc tới
+function backfillUid(snaps){
+  const wb=writeBatch(fs); let n=0;
+  for(const x of snaps) if(n<400 && typeof x.data()?.uid!=="string"){ wb.update(x.ref,{uid:x.id}); n++; }
+  if(n) wb.commit().then(()=>console.info(`Đã bổ sung uid cho ${n} đơn cũ`)).catch(e=>console.warn("backfill uid:",e.code||e));
+}
+async function loadMonth(ym,all){
+  const scope=all?"all":"me", cur=ymOf(vnNow().key);
+  if(ym<cur){ const a=await readArchive(ym,all).catch(e=>{ console.warn("archive:",e.code||e); return null; }); if(a) return a; }
+  const until=[vnNow().key,dayKey()].sort()[1], days=monthDays(ym).filter(d=>d<=until);
+  const cache=histCache(scope), need=days.filter(d=>!(settledDay(d) && Array.isArray(cache[d])));
+  const snaps=[];
+  const got=await Promise.all(need.map(async d=>{
+    if(all){ const s=await getDocs(collection(fs,"days",d,"orders")); snaps.push(...s.docs); return [d,s.docs.map(x=>histRow(d,x.id,x.data())).filter(Boolean)]; }
+    const s=await getDoc(doc(fs,"days",d,"orders",S.uid)); return [d,s.exists()?[histRow(d,S.uid,s.data())].filter(Boolean):[]];
+  }));
+  const fresh=Object.fromEntries(got);
+  for(const [d,rows] of got) if(settledDay(d)) cache[d]=rows;
+  histSave(scope,cache);
+  const rows=days.flatMap(d=>fresh[d]??cache[d]??[]);
+  if(all && S.isAdmin){
+    backfillUid(snaps);
+    if(ym<cur) writeArchive(ym,rows).catch(e=>console.warn("lưu báo cáo tháng:",e.code||e));
+  }
+  return rows;
+}
+// Gắn trạng thái trả tiền mới nhất (từ listener "chưa trả") vào các bữa
+function liveRows(rows,all){
+  const src=all?S.unpaid:S.debt; if(!src) return rows;
+  const map=new Map(src.map(o=>[`${o.day}|${o.uid||S.uid}`,o]));
+  const since=all?addDays(vnNow().key,-55):""; // S.unpaid chỉ nghe 62 ngày gần nhất
+  return rows.map(r=>{
+    const u=map.get(`${r.day}|${r.uid}`);
+    if(u) return {...r,paid:false,paidClaim:u.paidClaim===true};
+    return r.hasUid && r.day>=since ? {...r,paid:true,paidClaim:false} : r;
+  });
+}
+function monthStats(rows){
+  let total=0,paid=0,meals=0; const dish={};
+  for(const o of rows){ total+=o.total; if(o.paid) paid+=o.total; meals++; for(const i of o.items){ dish[i.name]=(dish[i.name]||0)+i.qty; } }
+  return {total,paid,owe:total-paid,meals,avg:meals?Math.round(total/meals):0,dishes:Object.entries(dish).sort((a,b)=>b[1]-a[1])};
+}
+const R = { ym:null, scope:"me", rows:null, loading:false, err:null, key:"" };
+function openReport(){
+  R.ym ||= ymOf(vnNow().key);
+  if(!S.isAdmin) R.scope="me";
+  const key=`${S.uid}|${R.scope}|${R.ym}|${dayKey()}`;
+  if(R.loading || (R.key===key && (R.rows||R.err))) return;
+  R.loading=true; R.err=null; R.key=key; R.rows=null;
+  loadMonth(R.ym,R.scope==="all").then(rows=>{ if(R.key===key) R.rows=rows; })
+    .catch(e=>{ console.warn("report:",e); if(R.key===key) R.err=e.code||e.message||"lỗi"; })
+    .finally(()=>{ if(R.key===key){ R.loading=false; safeRender(); } });
+}
+// Admin: đầu tháng tự lưu bản tổng hợp tháng trước (một lần)
+function ensureLastArchive(){
+  if(!S.isAdmin || ensureLastArchive.done===S.uid) return;
+  ensureLastArchive.done=S.uid;
+  const prev=addMonths(ymOf(vnNow().key),-1);
+  if(lsGet("arch:"+prev)) return;
+  readArchive(prev,true).then(a=>a?lsSet("arch:"+prev,"1"):loadMonth(prev,true)).catch(e=>console.warn("archive:",e.code||e));
+}
+/* Dung lượng (gói free 1 GiB): ảnh menu là phần nặng nhất (tới ~850 KB mỗi ngày) nên chỉ giữ ảnh của menu đang hiện.
+   Đăng menu mới thì ảnh menu cũ bị xoá ngay (publishMenu). Ở đây dọn nốt ảnh còn sót của các ngày trước
+   (dữ liệu cũ, hoặc lúc xoá bị lỗi). Xoá thẳng theo ngày, không đọc ảnh trước nên không tốn lượt đọc / băng thông. */
+function cleanupOldImages(){
+  const cut=addDays([vnNow().key,dayKey()].sort()[0],-1), done=lsGet("imgClean:"+S.uid);
+  if(done && done>=cut) return;
+  const wb=writeBatch(fs); let d=isDayKey(done)?addDays(done,1):addDays(cut,-120), last=null, n=0;
+  for(; d<=cut && n<400; d=addDays(d,1)){ wb.delete(doc(fs,"menuImages",d)); last=d; n++; }
+  if(n) wb.commit().then(()=>lsSet("imgClean:"+S.uid,last)).catch(e=>console.warn("dọn ảnh:",e.code||e));
+}
+// Việc dọn dẹp của admin, chạy ngầm một lần mỗi phiên khi admin mở tab Quản lý hoặc Cá nhân
+function adminHousekeeping(){
+  if(!S.isAdmin || adminHousekeeping.done===S.uid) return;
+  adminHousekeeping.done=S.uid;
+  setTimeout(()=>{ ensureLastArchive(); cleanupOldImages(); },1500);
+}
+function meView(){
+  openReport(); ensurePrefs(); adminHousekeeping();
+  const cur=ymOf(vnNow().key);
+  let h=`<section class="hero"><span class="hero-art" aria-hidden="true">📊</span><p class="hero-k">${esc(S.myName||"")}</p><h1>Chi tiêu & khẩu vị</h1></section>`;
+  h+=S.survey ? surveyView() : prefsCard()+autoCard();
+  if(S.isAdmin) h+=`<div class="seg" role="group" aria-label="Xem báo cáo của" style="margin-top:18px">
+    <button data-act="repScope" data-v="me" aria-pressed="${R.scope==="me"}">Của tôi</button><button data-act="repScope" data-v="all" aria-pressed="${R.scope==="all"}">Cả văn phòng</button></div>`;
+  h+=`<div class="monthbar"><button class="round press" data-act="repMonth" data-v="-1" aria-label="Tháng trước">‹</button><b>${esc(monthLabel(R.ym))}</b>
+    <button class="round press" data-act="repMonth" data-v="1" aria-label="Tháng sau" ${R.ym>=cur?"disabled":""}>›</button></div>`;
+  if(R.err) return h+`<p class="note lock"><span aria-hidden="true">⚠️</span><span>Chưa tải được báo cáo (${esc(R.err)}). <button class="link" data-act="repReload" style="padding:0">Thử lại</button></span></p>`;
+  if(!R.rows) return h+(R.scope==="me"?payCard():"")+skeleton();
+  return h+(R.scope==="all" ? teamReport(liveRows(R.rows,true)) : myReport(liveRows(R.rows,false)));
+}
+/* Trả tiền ngay trong "Từng bữa": thẻ trả gộp (mọi bữa chưa trả, kể cả tháng khác) + nút Trả ở từng bữa */
+const payClaimBtn = (act,day,label) => `<button class="btn block press" data-act="${act}"${day?` data-day="${esc(day)}"`:""}>${label}</button>`;
+function payCard(){
+  if(!S.debt) return "";
+  const {list,total}=myDebt();
+  if(!list.length) return `<p class="note" id="payCard"><span aria-hidden="true">✅</span><span>Bạn đã trả hết, không còn bữa nào nợ.</span></p>`;
+  const open=S.payOpen==="all", single=list.length===1, todo=list.filter(o=>!o.paidClaim);
+  return `<section class="ticket paycard" id="payCard" aria-label="Các bữa chưa trả">
+    <div class="t-head"><div><p class="t-title">Chưa trả · ${list.length} bữa</p><p class="t-total num">${money(total)}</p></div>
+      <button class="btn small press" data-act="payToggle" data-v="all" aria-expanded="${open}">${open?"Đóng":single?"Trả":"Trả gộp"}</button></div>
+    <ul class="lines">${list.map(o=>`<li><span>${esc(dateLabel(o.day))}${o.paidClaim?" · chờ xác nhận":""}</span><span class="num">${money(o.total)}</span></li>`).join("")}</ul>
+    ${open?payBlock(total,single?dayInfo(list[0].day):debtInfo())+(todo.length?`<div class="t-foot">${payClaimBtn("payClaimAll","",`✅ Tôi đã chuyển ${single?"":"gộp "}${money(total)}`)}</div>`:""):""}
+  </section>`;
+}
+function myReport(rows){
+  let h="";
+  if(!rows.length) return payCard()+`<div class="empty"><div class="art">🧾</div><h3>Chưa có bữa nào</h3><p>${esc(monthLabel(R.ym))} bạn chưa đặt cơm qua app.</p></div>`;
+  const s=monthStats(rows), max=Math.max(...rows.map(o=>o.total)), mName=R.ym===ymOf(vnNow().key)?"Tháng này":monthLabel(R.ym);
+  h+=`<div class="stats"><div class="stat hi"><b class="num">${kShort(s.total)}</b><span>tổng chi</span></div><div class="stat"><b class="num">${s.meals}</b><span>bữa</span></div><div class="stat"><b class="num">${kShort(s.avg)}</b><span>mỗi bữa</span></div></div>`;
+  h+=`<p class="note${s.owe?" lock":""}"><span aria-hidden="true">${s.owe?"💸":"✅"}</span><span>${s.owe?`${mName} còn ${money(s.owe)} chưa trả · đã trả ${money(s.paid)}`:`${mName} đã trả đủ ${money(s.paid)}`}</span></p>`;
+  h+=`<div class="sec"><h2>Hay ăn nhất</h2><span>${s.dishes.length} món</span></div><ul class="dishes">`;
+  s.dishes.slice(0,3).forEach(([n,q],i)=>{ h+=`<li>${thumb(n,i)}<span class="nm">${esc(n)}</span><span class="qty num">×${q}</span></li>`; });
+  h+=`</ul><div class="sec"><h2>Từng bữa</h2><span class="num">${money(s.total)}</span></div>${payCard()}<ul class="days">`;
+  for(const o of rows.slice().reverse()){
+    const chip=o.paid?`<span class="chip">Đã trả</span>`:o.paidClaim?`<span class="chip wait">Chờ xác nhận</span>`:`<span class="chip no">Chưa trả</span>`;
+    const open=S.payOpen===o.day && !o.paid;
+    h+=`<li${open?` class="open"`:""}><div class="rm"><span class="d num">${esc(ddmm(o.day))}<small>${["CN","T2","T3","T4","T5","T6","T7"][new Date(o.day+"T00:00:00Z").getUTCDay()]}</small></span>
+      <span class="nm">${o.items.map(i=>`${i.qty>1?i.qty+" ":""}${esc(i.name)}`).join(", ")}<i class="bar" style="width:${Math.max(6,Math.round(o.total/max*100))}%"></i></span>
+      <span class="r"><b class="num">${money(o.total)}</b>${o.paid?chip:`<button class="paybtn press" data-act="payToggle" data-v="${esc(o.day)}" aria-expanded="${open}">${o.paidClaim?"Chờ xác nhận":"Trả"} ›</button>`}</span></div>
+      ${open?`<section class="daypay">${payBlock(o.total,dayInfo(o.day))}${o.paidClaim?`<p class="hint center">Đã báo chuyển khoản, chờ admin xác nhận.</p>`:`<div class="t-foot">${payClaimBtn("payClaim",o.day,"✅ Tôi đã chuyển khoản bữa này")}</div>`}</section>`:""}</li>`;
+  }
+  return h+`</ul>`;
+}
+function teamRows(rows){
+  const by={};
+  for(const o of rows){
+    const p=by[o.uid] ||= {uid:o.uid,name:"",meals:0,total:0,paid:0,days:[]};
+    p.name=o.name||p.name; p.meals++; p.total+=o.total; if(o.paid) p.paid+=o.total; p.days.push(o);
+  }
+  for(const p of Object.values(by)) p.name=String(S.users[p.uid]?.name||p.name||"Đồng nghiệp");
+  return Object.values(by).sort((a,b)=>b.total-a.total);
+}
+function teamReport(rows){
+  if(!rows.length) return `<div class="empty"><div class="art">🧾</div><h3>Chưa có đơn nào</h3><p>${esc(monthLabel(R.ym))} chưa có ai đặt cơm.</p></div>`;
+  const ppl=teamRows(rows), s=monthStats(rows);
+  let h=`<div class="stats"><div class="stat hi"><b class="num">${kShort(s.total)}</b><span>tổng tiền</span></div><div class="stat"><b class="num">${ppl.length}</b><span>người</span></div><div class="stat"><b class="num">${s.meals}</b><span>suất</span></div></div>`;
+  h+=`<div class="row"><button class="btn ghost press" data-act="repXlsx">⬇️ Excel tháng</button>${s.owe?`<span class="hint" style="margin:0">Còn nợ ${money(s.owe)}</span>`:""}</div>`;
+  h+=`<div class="sec"><h2>Theo người</h2><span>đã thu ${money(s.paid)}</span></div><ul class="people">`;
+  for(const p of ppl){
+    const owe=p.total-p.paid, ini=p.name.trim().split(/\s+/).pop().charAt(0).toUpperCase();
+    h+=`<li class="person"><span class="av" aria-hidden="true">${esc(ini)}</span><b>${esc(p.name)}</b><span class="r num"><b>${money(p.total)}</b></span>
+      <small>${p.meals} bữa · TB ${money(Math.round(p.total/p.meals))}${owe?` · <span class="owe">nợ ${money(owe)}</span>`:" · đã trả đủ"}</small>
+      <details class="pdays"><summary>Xem từng bữa</summary><ul>${p.days.map(o=>`<li><span class="num">${esc(ddmm(o.day))}</span><span>${o.items.map(i=>`${i.qty} ${esc(i.name)}`).join(", ")}</span><b class="num">${money(o.total)}</b>${o.paid?"✅":o.paidClaim?"🕓":"⏳"}</li>`).join("")}</ul></details></li>`;
+  }
+  return h+`</ul>`;
+}
+async function monthXlsx(){
+  xlsxP ||= loadScript("https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js","sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT").catch(e=>{ xlsxP=null; throw e; });
+  await xlsxP;
+  const XLSX=window.XLSX, rows=liveRows(R.rows||[],true), ppl=teamRows(rows);
+  const sum=[[`Báo cáo cơm trưa ${monthLabel(R.ym)}`],[],["Người","Số bữa","Tổng tiền","Đã trả","Còn nợ"]];
+  ppl.forEach(p=>sum.push([p.name,p.meals,p.total,p.paid,p.total-p.paid]));
+  sum.push(["Tổng",ppl.reduce((a,p)=>a+p.meals,0),ppl.reduce((a,p)=>a+p.total,0),ppl.reduce((a,p)=>a+p.paid,0),ppl.reduce((a,p)=>a+p.total-p.paid,0)]);
+  const det=[["Ngày","Người","Món","Tiền","Thanh toán"]];
+  rows.forEach(o=>det.push([o.day,S.users[o.uid]?.name||o.name,o.items.map(i=>`${i.qty} ${i.name}`).join("; "),o.total,o.paid?"Đã trả":o.paidClaim?"Báo đã chuyển":"Chưa trả"]));
+  const wb=XLSX.utils.book_new(), w1=XLSX.utils.aoa_to_sheet(sum), w2=XLSX.utils.aoa_to_sheet(det);
+  w1["!cols"]=[{wch:28},{wch:9},{wch:12},{wch:12},{wch:12}]; w2["!cols"]=[{wch:12},{wch:26},{wch:40},{wch:10},{wch:14}];
+  XLSX.utils.book_append_sheet(wb,w1,"Tổng hợp"); XLSX.utils.book_append_sheet(wb,w2,"Chi tiết");
+  XLSX.writeFile(wb,`com-trua-${R.ym}.xlsx`);
+}
+
+/* Khảo sát khẩu vị: prefs/{uid} (chỉ chính mình đọc/sửa). Lưu nhãn tiếng Việt để Worker đưa thẳng vào prompt. */
+const SURVEY = [
+  {k:"likes",multi:true,q:"Bạn thích ăn gì?",o:["Gà","Heo / sườn","Bò","Cá","Tôm, mực, hải sản","Trứng","Đậu hũ, rau, món chay","Bún / phở / mì","Món kho đậm đà","Món xào","Canh, món thanh đạm","Món chiên giòn"]},
+  {k:"avoid",multi:true,q:"Không ăn được / dị ứng?",o:["Bò","Heo","Hải sản","Cá","Trứng","Đậu phộng","Hành, ngò","Nội tạng","Ăn chay"]},
+  {k:"spicy",q:"Ăn cay thế nào?",o:["Không ăn cay","Cay nhẹ","Càng cay càng tốt"]},
+  {k:"goal",q:"Bữa trưa bạn muốn…",o:["Ăn no, đủ năng lượng","Ăn nhẹ, giữ dáng","Healthy, ít dầu mỡ","Nhiều đạm (tập gym)","Ngon là được"]},
+  {k:"budget",q:"Ngân sách mỗi bữa?",o:[["Không giới hạn",0],["Tới 35k",35000],["Tới 45k",45000],["Tới 60k",60000]]},
+  {k:"variety",q:"Thích ăn quen hay thử mới?",o:["Thích món quen","Lúc quen lúc lạ","Thích thử món mới"]}
+];
+const optVal = o => Array.isArray(o)?o[1]:o, optLabel = o => Array.isArray(o)?o[0]:o;
+function ensurePrefs(){
+  if(S.prefsUid===S.uid || !S.uid || S.prefsLoading) return;
+  S.prefsLoading=true; const uid=S.uid;
+  getDoc(doc(fs,"prefs",uid)).then(s=>{ if(S.uid===uid){ S.prefs=s.exists()?s.data():null; S.prefsUid=uid; } })
+    .catch(e=>console.warn("prefs:",e.code||e)).finally(()=>{ S.prefsLoading=false; safeRender(); });
+}
+const hasPrefs = () => S.prefsUid===S.uid && !!S.prefs;
+function prefsSummary(p){
+  const b=SURVEY.find(x=>x.k==="budget").o.find(o=>o[1]===p.budget);
+  return [p.likes?.length?`Thích ${p.likes.join(", ").toLowerCase()}`:"", p.avoid?.length?`không ăn ${p.avoid.join(", ").toLowerCase()}`:"", p.spicy, p.goal, b&&p.budget?b[0].toLowerCase():""].filter(Boolean).join(" · ");
+}
+function prefsCard(){
+  if(S.prefsUid!==S.uid) return "";
+  if(!S.prefs) return `<section class="remind"><span class="ic">📝</span><div class="body"><p class="r-title">Khảo sát khẩu vị · 30 giây</p>
+    <p class="hint">Trả lời vài câu để app gợi ý món hợp với bạn mỗi ngày.</p><div class="row"><button class="btn small press" data-act="openSurvey">Bắt đầu</button></div></div></section>`;
+  return `<section class="remind"><span class="ic">😋</span><div class="body"><p class="r-title">Khẩu vị của bạn</p><p class="hint">${esc(prefsSummary(S.prefs))}${S.prefs.note?` · “${esc(S.prefs.note)}”`:""}</p>
+    <div class="row"><button class="btn small ghost press" data-act="openSurvey">Sửa khảo sát</button></div></div></section>`;
+}
+function surveyView(){
+  const d=S.survey;
+  let h=`<section class="card survey"><h2>Khảo sát khẩu vị</h2><p class="hint">Chỉ bạn xem được câu trả lời này.</p>`;
+  for(const q of SURVEY){
+    h+=`<p class="field">${esc(q.q)}${q.multi?` <small>(chọn nhiều)</small>`:""}</p><div class="chips" role="group" aria-label="${esc(q.q)}">`;
+    for(const o of q.o){ const v=optVal(o), on=q.multi?d[q.k].includes(v):d[q.k]===v;
+      h+=`<button class="pick press" data-act="survPick" data-q="${q.k}" data-v="${esc(String(v))}" aria-pressed="${on}">${esc(optLabel(o))}</button>`; }
+    h+=`</div>`;
+  }
+  h+=`<label class="field" for="survNote">Ghi chú thêm</label><textarea id="survNote" rows="2" maxlength="200" placeholder="Ví dụ: đang ăn kiêng, thích nhiều rau, không ăn da gà…">${esc(d.note)}</textarea>
+    <div class="row" style="margin-top:14px"><button class="btn press" data-act="saveSurvey">Lưu khẩu vị</button><button class="link muted" data-act="cancelSurvey">Huỷ</button></div></section>`;
+  return h;
+}
+function openSurvey(){
+  const p=S.prefs||{};
+  S.survey={likes:[...(p.likes||[])],avoid:[...(p.avoid||[])],spicy:p.spicy||"",goal:p.goal||"",budget:+p.budget||0,variety:p.variety||"",note:p.note||""};
+  S.tab="me"; render(); $(".survey")?.scrollIntoView({behavior:"smooth",block:"start"});
+}
+function survPick(q,v){
+  const def=SURVEY.find(x=>x.k===q); if(!def) return;
+  const d=S.survey;
+  if(def.multi){ d[q]=d[q].includes(v)?d[q].filter(x=>x!==v):[...d[q],v]; }
+  else if(q==="budget") d[q]=+v||0;
+  else d[q]=d[q]===v?"":v;
+  render();
+}
+async function saveSurvey(){
+  const d=S.survey, data={likes:d.likes.slice(0,12),avoid:d.avoid.slice(0,12),spicy:d.spicy,goal:d.goal,budget:d.budget,variety:d.variety,note:d.note.trim().slice(0,200),updatedAt:Date.now(),...autoOf(S.prefs)};
+  await setDoc(doc(fs,"prefs",S.uid),data);
+  S.prefs=data; S.prefsUid=S.uid; S.survey=null; S.sugg=null;
+  toast("Đã lưu khẩu vị. Qua tab Chọn món xem gợi ý nhé ✨"); render();
+}
+
+/* Tự đặt món: admin đăng menu mới → Worker đặt sẵn món hợp khảo sát cho ai bật (không đè đơn đã tự chọn).
+   Lưu cùng prefs/{uid}: autoOn, autoCount (1-3 món), autoMax (giá tối đa mỗi món, 0 = không giới hạn). */
+const AUTO_MAX=[0,30000,35000,40000,45000,50000,60000];
+const autoOf = p => ({autoOn:!!p?.autoOn, autoCount:Math.min(3,Math.max(1,+p?.autoCount||1)), autoMax:Math.max(0,Math.round(+p?.autoMax||0))});
+const kLabel = n => n ? `${n/1000}k` : "Không giới hạn";
+function autoSummary(p){ const a=autoOf(p); return `${a.autoCount} món${a.autoMax?` · mỗi món tối đa ${kLabel(a.autoMax)}`:""}`; }
+function autoCard(){
+  if(S.prefsUid!==S.uid) return "";
+  if(!S.prefs) return `<section class="remind"><span class="ic">🤖</span><div class="body"><p class="r-title">Tự đặt món khi có menu mới</p>
+    <p class="hint">Làm khảo sát khẩu vị trước, app mới biết chọn món gì cho bạn.</p></div></section>`;
+  const a=autoOf(S.prefs), custom=a.autoMax && !AUTO_MAX.includes(a.autoMax);
+  let h=`<section class="remind auto" id="autoCard"><span class="ic">🤖</span><div class="body"><p class="r-title">Tự đặt món khi có menu mới</p>
+    <p class="hint">${a.autoOn?`Đang bật: ${esc(autoSummary(S.prefs))}. Admin đăng menu là app tự chọn món hợp khẩu vị và đặt giúp bạn, có thông báo báo món. Vẫn đổi hoặc huỷ được trước giờ chốt.`
+      :"Admin đăng menu mới là app tự chọn món hợp khẩu vị và đặt giúp bạn. Không đè lên đơn bạn đã tự chọn."}</p>
+    <div class="row"><button class="btn small ${a.autoOn?"ghost ":""}press" data-act="autoToggle" aria-pressed="${a.autoOn}">${a.autoOn?"Tắt tự đặt":"🤖 Bật tự đặt"}</button></div>`;
+  if(a.autoOn){
+    h+=`<p class="field">Tự chọn mấy món?</p><div class="chips" role="group" aria-label="Số món tự đặt">${[1,2,3].map(n=>`<button class="pick press" data-act="autoSet" data-k="autoCount" data-v="${n}" aria-pressed="${a.autoCount===n}">${n} món</button>`).join("")}</div>
+      <p class="field">Giá mỗi món tối đa</p><div class="chips" role="group" aria-label="Giá mỗi món tối đa">${AUTO_MAX.map(v=>`<button class="pick press" data-act="autoSet" data-k="autoMax" data-v="${v}" aria-pressed="${a.autoMax===v}">${kLabel(v)}</button>`).join("")}</div>
+      <label class="field" for="autoMaxIn">Hoặc nhập giá khác (nghìn đồng)</label><input type="number" id="autoMaxIn" inputmode="numeric" min="0" max="1000" step="1" placeholder="Ví dụ 42" value="${custom?a.autoMax/1000:""}">`;
+  }
+  return h+`</div></section>`;
+}
+async function autoSave(patch){
+  const next={...S.prefs,...autoOf({...S.prefs,...patch})};
+  await setDoc(doc(fs,"prefs",S.uid),next);
+  S.prefs=next; render();
+}
+
+/* Gợi ý món: chấm điểm nhanh trên máy (luôn có), rồi hỏi Gemini qua Worker (có lý do, xét cả lịch sử ăn). */
+const KW = {
+  "Gà":/ gà | vịt /, "Heo / sườn":/ heo | lợn | sườn | ba chỉ | xá xíu | chả | giò | thịt kho | thịt luộc | thịt rang /, "Bò":/ bò /, "Cá":/ cá /,
+  "Tôm, mực, hải sản":/ tôm | mực | hải sản | cua | nghêu | sò | ốc /, "Trứng":/ trứng /, "Đậu hũ, rau, món chay":/ đậu | rau | chay | nấm | salad /,
+  "Bún / phở / mì":/ bún | phở | mì | miến | hủ tiếu | nui | bánh canh /, "Món kho đậm đà":/ kho | rim | ram /, "Món xào":/ xào /,
+  "Canh, món thanh đạm":/ canh | luộc | hấp /, "Món chiên giòn":/ chiên | rán | giòn | quay /,
+  "Heo":/ heo | lợn | sườn | ba chỉ | xá xíu | chả | giò /, "Hải sản":/ tôm | mực | hải sản | cua | nghêu | sò | ốc /,
+  "Đậu phộng":/ đậu phộng | lạc /, "Nội tạng":/ lòng | gan | dồi | tim | cật | bao tử /,
+  "Ăn chay":/ gà | vịt | heo | lợn | sườn | bò | cá | tôm | mực | thịt | chả | giò | trứng /, "cay":/ cay | ớt | sa tế | xả ớt | sả ớt /
+};
+const normName = n => " "+String(n||"").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu,"  ")+" ";
+function localPicks(){
+  const p=S.prefs||{}, out=[];
+  for(const it of S.menu?.items||[]){
+    const s=normName(it.name); let score=0; const why=[];
+    if((p.avoid||[]).some(a=>KW[a]?.test(s))) continue;
+    if(p.spicy==="Không ăn cay" && KW.cay.test(s)) continue;
+    for(const l of p.likes||[]) if(KW[l]?.test(s)){ score+=2; why.push(l.toLowerCase()); }
+    if(p.budget && it.price>p.budget) score-=3;
+    if(/Healthy|nhẹ/.test(p.goal||"")){ if(/ luộc | hấp | canh | rau | salad | áp chảo /.test(s)) score+=1; if(KW["Món chiên giòn"].test(s)) score-=1; }
+    if(/đạm/.test(p.goal||"") && / gà | bò | cá | trứng | ức /.test(s)) score+=1;
+    if(p.spicy==="Càng cay càng tốt" && KW.cay.test(s)) { score+=1; why.push("cay"); }
+    if(score>0) out.push({id:it.id,score,reason:why.length?`Hợp khẩu vị: ${[...new Set(why)].join(", ")}`:"Hợp mục tiêu bữa trưa của bạn"});
+  }
+  return out.sort((a,b)=>b.score-a.score).slice(0,3);
+}
+const suggKey = () => `${S.uid}|${dayKey()}|${S.menu?.postedAt||""}|${(S.menu?.items||[]).map(i=>i.id+":"+i.price).join(",")}|${S.prefs?.updatedAt||0}`;
+function askAI(force){
+  if(!PUSH_WORKER_URL || !hasPrefs() || !S.menu) return;
+  const key=suggKey();
+  if(S.sugg?.key===key && (S.sugg.loading || (!force && (S.sugg.data || S.sugg.err)))) return;
+  if(!force){ try{ const c=JSON.parse(lsGet("sugg:"+S.uid)||"null"); if(c?.key===key){ S.sugg={key,data:c.data}; return; } }catch(e){} }
+  S.sugg={key,loading:true};
+  pushApi("/suggest").then(data=>{ if(S.sugg?.key!==key) return; S.sugg={key,data}; lsSet("sugg:"+S.uid,JSON.stringify({key,data})); })
+    .catch(e=>{ console.warn("suggest:",e); if(S.sugg?.key===key) S.sugg={key,err:e.message||"lỗi"}; })
+    .finally(()=>safeRender());
+}
+function suggestCard(locked){
+  if(locked || !S.menu?.items?.length) return "";
+  ensurePrefs();
+  if(S.prefsUid!==S.uid) return "";
+  if(!S.prefs) return lsGet("survHide:"+S.uid) ? "" : `<section class="sugg"><div class="sg-head"><b>✨ Gợi ý món cho riêng bạn</b><button class="link muted" data-act="hideSurveyAsk" aria-label="Ẩn">Ẩn</button></div>
+    <p class="hint">Làm khảo sát khẩu vị 30 giây, mỗi ngày app chọn sẵn món hợp với bạn.</p><button class="btn small press" data-act="openSurvey">Làm khảo sát</button></section>`;
+  askAI(false);
+  const byId=new Map(S.menu.items.map(i=>[i.id,i])), ai=S.sugg?.key===suggKey()?S.sugg:null;
+  const picks=(ai?.data?.picks?.length?ai.data.picks:localPicks()).filter(x=>byId.has(x.id));
+  const from=ai?.data?.picks?.length?"AI":"local";
+  let h=`<section class="sugg"><div class="sg-head"><b>✨ Gợi ý cho ${esc(firstName())}</b>${ai?.loading?`<span class="hint" style="margin:0">AI đang chọn…</span>`
+    :PUSH_WORKER_URL?`<button class="link" data-act="askAI" aria-label="Hỏi AI lại">↻ Hỏi lại</button>`:""}</div>`;
+  if(!picks.length) h+=`<p class="hint">Menu ${esc(dayWord(dayKey()))} chưa có món nào thật hợp khẩu vị của bạn.</p>`;
+  h+=`<ul>${picks.map((x,i)=>{ const it=byId.get(x.id), q=S.cart[x.id]||0;
+    return `<li>${thumb(it.name,i)}<span class="nm">${esc(it.name)}<small>${esc(x.reason)}</small></span><span class="r"><b class="price num">${money(it.price)}</b>
+      <button class="btn small ${q?"ghost ":""}press" data-act="suggestPick" data-id="${esc(x.id)}" ${q?"disabled":""}>${q?"Đã chọn":"Chọn"}</button></span></li>`; }).join("")}</ul>`;
+  const avoid=(ai?.data?.avoid||[]).filter(x=>byId.has(x.id));
+  if(avoid.length) h+=`<p class="hint warn">⚠️ Nên tránh: ${avoid.map(x=>`${esc(byId.get(x.id).name)} (${esc(x.reason)})`).join("; ")}</p>`;
+  if(ai?.data?.tip) h+=`<p class="hint">${esc(ai.data.tip)}</p>`;
+  else if(ai?.err && from==="local") h+=`<p class="hint">Gợi ý nhanh theo khảo sát (AI chưa trả lời được: ${esc(ai.err)}).</p>`;
+  const a=autoOf(S.prefs);
+  return h+`<div class="row" style="gap:14px"><button class="link" data-act="openSurvey" style="font-size:13px">Sửa khẩu vị</button><button class="link" data-act="goAuto" style="font-size:13px">${a.autoOn?`🤖 Tự đặt: ${esc(autoSummary(S.prefs))}`:"🤖 Bật tự đặt"}</button></div></section>`;
+}
+async function meClick(act,b){
+  if(act==="repMonth"){ R.ym=addMonths(R.ym,+b.dataset.v); R.rows=null; R.key=""; render(); }
+  else if(act==="repScope"){ R.scope=b.dataset.v==="all"&&S.isAdmin?"all":"me"; R.rows=null; R.key=""; render(); }
+  else if(act==="repReload"){ R.key=""; R.err=null; render(); }
+  else if(act==="payToggle"){ S.payOpen=S.payOpen===b.dataset.v?null:b.dataset.v; render(); }
+  else if(act==="payClaim"){
+    const day=b.dataset.day; if(!isDayKey(day)) return;
+    b.disabled=true; await updateDoc(doc(fs,"days",day,"orders",S.uid),{paidClaim:true}); S.payOpen=null; toast("Đã báo admin là bạn đã chuyển khoản"); render();
+  }
+  else if(act==="payClaimAll"){
+    const list=myDebt().list.filter(o=>!o.paidClaim); if(!list.length) return;
+    b.disabled=true; const wb=writeBatch(fs); list.forEach(o=>wb.update(doc(fs,"days",o.day,"orders",S.uid),{paidClaim:true})); await wb.commit();
+    S.payOpen=null; toast(`Đã báo admin là bạn đã chuyển khoản ${list.length} bữa`); render();
+  }
+  else if(act==="goPay"){ S.tab="me"; R.ym=ymOf(vnNow().key); if(S.isAdmin) R.scope="me"; render(); setTimeout(()=>$("#payCard")?.scrollIntoView({behavior:"smooth",block:"center"}),400); }
+  else if(act==="repXlsx"){ await monthXlsx(); }
+  else if(act==="openSurvey"){ openSurvey(); }
+  else if(act==="survPick"){ survPick(b.dataset.q,b.dataset.v); }
+  else if(act==="cancelSurvey"){ S.survey=null; render(); }
+  else if(act==="saveSurvey"){ b.disabled=true; try{ await saveSurvey(); } finally{ b.disabled=false; } }
+  else if(act==="askAI"){ askAI(true); render(); }
+  else if(act==="autoToggle"){ if(!hasPrefs()) return openSurvey(); b.disabled=true; const on=!S.prefs.autoOn; await autoSave({autoOn:on}); toast(on?`Đã bật tự đặt: ${autoSummary(S.prefs)}`:"Đã tắt tự đặt"); }
+  else if(act==="autoSet"){ if(!hasPrefs()) return; await autoSave({[b.dataset.k]:+b.dataset.v||0}); }
+  else if(act==="goAuto"){ S.tab="me"; render(); setTimeout(()=>$("#autoCard")?.scrollIntoView({behavior:"smooth",block:"center"}),300); }
+  else if(act==="hideSurveyAsk"){ lsSet("survHide:"+S.uid,"1"); render(); }
+  else if(act==="suggestPick"){
+    const id=b.dataset.id; if(!S.menu?.items?.some(i=>i.id===id) || isLocked()&&!S.isAdmin) return;
+    if(!S.cart[id]){ S.cart[id]=1; S.cartDirty=true; } render();
+  }
+}
+const ME_ACTS = new Set(["payToggle","payClaim","payClaimAll","goPay","repMonth","repScope","repReload","repXlsx","openSurvey","survPick","cancelSurvey","saveSurvey","askAI","hideSurveyAsk","suggestPick","autoToggle","autoSet","goAuto"]);
 
 /* ---------- summary tab ---------- */
 function aggregate(){
@@ -522,6 +930,7 @@ const remindMessage = () => fillRemind(remindTpl());
 /* ---------- admin tab ---------- */
 function adminView(){
   if(!S.isAdmin) return `<p class="hint">Chỉ admin mới vào được mục này.</p>`;
+  adminHousekeeping();
   if(!S.loaded.menu) return skeleton();
   if(S.menu && !currentImages()) loadImages();
   return S.editing ? editorView() : adminHome();
@@ -552,9 +961,38 @@ function adminHome(){
   const nd=newDraft();
   h+=`<button class="next press" data-act="newMenu"><span class="ic">＋</span><span class="tx"><b>Tạo menu ${esc(dayWord(nd.day))}</b><small>${esc(dateLabel(nd.day))} · chốt ${esc(vnParts(nd.closeAt).hm)}</small></span><span class="go" aria-hidden="true">›</span></button>`;
   if(S.menu) h+=`<p class="hint center">Đăng menu mới thì menu ${esc(ddmm(dayKey()))} thôi hiện, nhưng vẫn được lưu.</p>`;
+  h+=debtAdminPanel();
   h+=remindEditor();
   h+=settingsPanel();
   return h;
+}
+/* Công nợ (admin): ai còn chưa trả trong 62 ngày gần nhất */
+function unpaidPeople(){
+  const by={};
+  for(const o of S.unpaid||[]){
+    if(!(+o.total>0)) continue;
+    const p=by[o.uid]||(by[o.uid]={uid:o.uid,name:String(o.name||"Đồng nghiệp"),n:0,total:0,claim:0,days:[]});
+    p.n++; p.total+=+o.total; if(o.paidClaim) p.claim++; p.days.push(o.day);
+  }
+  return Object.values(by).sort((a,b)=>b.total-a.total);
+}
+function debtAdminPanel(){
+  const ppl=unpaidPeople(), sum=ppl.reduce((a,p)=>a+p.total,0);
+  const sub=S.unpaidErr?"Chưa tải được: cần deploy firestore.indexes.json":ppl.length?`${ppl.length} người · ${money(sum)}`:"Không ai nợ";
+  let h=`<details class="set" data-debt${S.debtOpen?" open":""}><summary><span class="ic">💰</span><span class="tx"><b>Công nợ</b><small class="${S.unpaidErr?"warn":""}">${esc(sub)}</small></span><span class="go" aria-hidden="true">›</span></summary><div class="set-body">`;
+  h+=`<p class="field">Chưa trả (62 ngày gần nhất)</p>`;
+  h+=ppl.length?`<ul class="people">${ppl.map(p=>`<li class="person"><span class="av" aria-hidden="true">${esc(p.name.trim().split(/\s+/).pop().charAt(0).toUpperCase())}</span><b>${esc(p.name)}</b><span class="r num"><b>${money(p.total)}</b></span>
+      <small>${p.n} bữa: ${p.days.sort().map(ddmm).join(", ")}${p.claim?` · ${p.claim} bữa báo đã chuyển`:""}</small>
+      <span class="act"><span class="chip no">Chưa trả</span><button class="btn small press" data-act="settleUser" data-uid="${esc(p.uid)}">Đã nhận đủ</button></span></li>`).join("")}</ul>`
+    :`<p class="hint">Mọi người đã trả hết.</p>`;
+  return h+`</div></details>`;
+}
+async function settleUser(uid){
+  const list=(S.unpaid||[]).filter(o=>o.uid===uid && +o.total>0); if(!list.length) return;
+  const total=list.reduce((a,o)=>a+(+o.total),0), name=list[0].name||"người này";
+  if(!confirm(`Xác nhận đã nhận đủ ${money(total)} của ${name} cho ${list.length} bữa?`)) return;
+  const wb=writeBatch(fs); list.forEach(o=>wb.update(doc(fs,o.path),{paid:true})); await wb.commit();
+  toast(`Đã xác nhận ${list.length} bữa của ${name}`);
 }
 /* Giờ chốt: khối riêng, có nút Lưu riêng (không đi chung với nội dung menu) */
 function closeBox(si,st){
@@ -740,6 +1178,7 @@ function newDraft(day){
 $("#view").addEventListener("input",e=>{
   const t=e.target;
   if(t.id==="note"){ S.note=t.value; S.cartDirty=true; updateBar(); }
+  if(t.id==="survNote" && S.survey){ S.survey.note=t.value; }
   if(t.closest(".edit-row")){ const i=+t.closest(".edit-row").dataset.i, f=t.dataset.f; S.draft.items[i][f]= f==="price"?(+t.value||0):t.value; S.editing=true; }
   if(t.id==="remindTpl"){ onRemindInput(); }
   if(t.id==="menuNote"){ S.draft.note=t.value; S.editing=true; }
@@ -752,11 +1191,12 @@ $("#view").addEventListener("input",e=>{
   if(t.id==="menuDay"){ const h=$("#closeHint"); if(h) h.innerHTML=closeHintText(S.draft,!S.menu||S.draft.day!==dayKey()); }
   // Khối giờ chốt: chỉ bật nút Lưu khi giờ khác giờ đang dùng
   if(t.id==="cDay"||t.id==="cTime"){ const ms=closeInput(), b=$("#cSave"); if(b) b.disabled=!ms||ms===closeAt(); }
-  if(t.dataset.s){ S.setDraft[t.dataset.s]=t.value.trim(); S.setDirty=true; }
+  if(t.dataset.s){ S.setDraft[t.dataset.s]=t.type==="checkbox"?t.checked:t.value.trim(); S.setDirty=true; }
 });
 $("#view").addEventListener("change",async e=>{
   const t=e.target;
-  if(t.dataset.s){ S.setDraft[t.dataset.s]=t.value.trim(); S.setDirty=true; }
+  if(t.dataset.s){ S.setDraft[t.dataset.s]=t.type==="checkbox"?t.checked:t.value.trim(); S.setDirty=true; }
+  if(t.id==="autoMaxIn" && hasPrefs()){ const k=Math.round(+t.value||0); if(k>=0 && k<=1000){ await autoSave({autoMax:k*1000}).catch(handleErr); toast(k?`Mỗi món tối đa ${k}k`:"Không giới hạn giá"); } return; }
   if(t.id==="bankApp"){ lsSet("bankApp",t.value||null); S.pickBankApp=false; render(); return; }
   if(t.id==="scanIn" && t.files?.[0]){ const f=t.files[0]; t.value=""; await scanMenuImage(f); return; }
   if(t.id==="imgIn"){
@@ -775,6 +1215,7 @@ $("#view").addEventListener("click",async e=>{
   try{
     if(act==="pick"){ const id=b.closest(".item").dataset.id; if(!S.cart[id]){ S.cart[id]=1; S.cartDirty=true; updateItemRow(id); updateBar(); } }
     else if(act==="inc"||act==="dec"){ const id=b.closest(".item").dataset.id; S.cart[id]=Math.max(0,(S.cart[id]||0)+(act==="inc"?1:-1)); S.cartDirty=true; updateItemRow(id); updateBar(); }
+    else if(ME_ACTS.has(act)){ await meClick(act,b); }
     else if(act==="signIn"){ await doSignIn(); }
     else if(act==="goAdmin"){ S.tab="admin"; render(); }
     else if(act==="claimPaid"){ await updateDoc(orderRef(S.uid),{paidClaim:true}); toast("Đã báo admin là bạn đã chuyển khoản"); }
@@ -783,7 +1224,8 @@ $("#view").addEventListener("click",async e=>{
     else if(act==="copyInfo"){ copy(b.dataset.v||""); }
     // Không chặn mở link: chép sẵn nội dung CK cho app không tự điền
     else if(act==="openPay"){ if(!b.dataset.auto) copy(b.dataset.v||""); }
-    else if(act==="saveQr"){ saveQr(); }
+    else if(act==="saveQr"){ saveQr(b); }
+    else if(act==="settleUser"){ await settleUser(b.dataset.uid); }
     else if(act==="pickBankApp"){ S.pickBankApp=true; render(); }
     else if(act==="csv"){ await downloadCsv(); }
     else if(act==="copyStore"){ copy(storeMessage()); }
@@ -824,7 +1266,10 @@ $("#barBtn").addEventListener("click",async()=>{
   const total=items.reduce((a,i)=>a+i.qty*i.price,0);
   S.busy=true; updateBar();
   try{
-    await saveMine(prev=>({items,note:S.note.trim(),total,at:Date.now(),paidClaim:false,paid:S.isAdmin||(prev?.paid && prev.total===total)||false}));
+    // Giữ "đã thanh toán" chỉ khi món và tổng tiền y như lúc admin xác nhận (rules cũng chặn trường hợp khác)
+    const raw=S.orders[S.uid], same=raw?.paid===true && raw.total===total && Array.isArray(raw.items) && raw.items.length===items.length
+      && raw.items.every((r,k)=>r && r.id===items[k].id && r.name===items[k].name && r.price===items[k].price && r.qty===items[k].qty);
+    await saveMine(()=>({items,note:S.note.trim(),total,at:Date.now(),paidClaim:false,paid:S.isAdmin||same}));
     S.cartDirty=false; toast(S.isAdmin?"Đã đặt món":"Đã đặt món. Quét mã QR để chuyển khoản nhé"); render(); window.scrollTo({top:0,behavior:"smooth"});
   }catch(err){ handleErr(err); }
   S.busy=false; updateBar();
@@ -835,6 +1280,7 @@ $("#bell").addEventListener("click",()=>onBell().catch(handleErr));
 $("#view").addEventListener("toggle",e=>{
   if(e.target.matches?.("[data-set]")){ S.setOpen=e.target.open; return; }
   if(e.target.matches?.("[data-remind]")){ S.remindOpen=e.target.open; return; }
+  if(e.target.matches?.("[data-debt]")){ S.debtOpen=e.target.open; return; }
   if(!e.target.matches?.("[data-photos]")) return;
   S.photosOpen=e.target.open; if(e.target.open) loadImages();
 },true);
@@ -849,7 +1295,7 @@ function handleErr(err){
 /* ---------- writes ---------- */
 async function saveMine(fn){
   const next=fn(myDay());
-  if(next) await setDoc(orderRef(S.uid),{name:S.myName.slice(0,100),...next});
+  if(next) await setDoc(orderRef(S.uid),{name:S.myName.slice(0,100),uid:S.uid,...next});
   else await deleteDoc(orderRef(S.uid));
 }
 async function publishMenu(){
@@ -873,8 +1319,13 @@ async function publishMenu(){
     b.set(doc(fs,"menus",day),menu);
     // Ghi ảnh khi admin vừa đổi ảnh, menu ngày mới, hoặc chuyển menu kiểu cũ (ảnh trong doc menu) sang chỗ mới
     if(S.imgDraft || !same || Array.isArray(S.menu?.images)) b.set(doc(fs,"menuImages",day),{images:imgs||[]});
+    // Chỉ giữ ảnh của menu đang hiện: đăng menu ngày khác thì xoá ảnh menu cũ (ảnh cần mang theo đã ghi sang ngày mới ở trên)
+    if(!same && S.menu && dayKey()!==day){
+      b.delete(doc(fs,"menuImages",dayKey()));
+      b.set(doc(fs,"menus",dayKey()),{imageCount:0,images:deleteField()},{merge:true});
+    }
     // Ngày đang nhận đơn: mọi người chuyển sang menu này
-    for(const o of moveOrders) b.set(doc(fs,"days",day,"orders",o.uid),{name:String(o.name||"").slice(0,100),items:o.items,note:String(o.note||""),total:o.total,at:+o.at||Date.now(),paidClaim:!!o.paidClaim,paid:!!o.paid});
+    for(const o of moveOrders) b.set(doc(fs,"days",day,"orders",o.uid),{name:String(o.name||"").slice(0,100),uid:o.uid,items:o.items,note:String(o.note||""),total:o.total,at:+o.at||Date.now(),paidClaim:!!o.paidClaim,paid:!!o.paid});
     b.set(doc(fs,"config","current"),{day,at:Date.now()});
     await b.commit();
     if(imgs){ S.images=imgs; S.imagesDay=day; }
@@ -959,7 +1410,11 @@ function subscribeUsers(){
   const u1=onSnapshot(collection(fs,"users"),s=>{ const o={}; s.forEach(d=>o[d.id]=d.data()); S.users=o; safeRender(); },e=>console.warn("users:",e.code));
   // Mẫu tin nhắc admin đã soạn
   const u2=onSnapshot(doc(fs,"config","remind"),s=>{ S.remindTpl=s.exists()?String(s.data().text||""):""; safeRender(); },e=>console.warn("remind:",e.code));
-  unsubUsers=()=>{ u1(); u2(); };
+  // Công nợ: đơn chưa trả 62 ngày gần nhất (cần index trong firestore.indexes.json)
+  const u3=onSnapshot(query(collectionGroup(fs,"orders"),where("paid","==",false),where("at",">=",Date.now()-62*864e5)),s=>{
+    S.unpaidErr=null; S.unpaid=s.docs.map(d=>({...d.data(),path:d.ref.path,uid:d.id,day:d.ref.parent.parent.id})).filter(o=>isDayKey(o.day)); safeRender();
+  },e=>{ console.warn("unpaid:",e.code||e); S.unpaidErr=e.code||"err"; safeRender(); });
+  unsubUsers=()=>{ u1(); u2(); u3(); };
 }
 function startData(){
   unsubs.push(onSnapshot(doc(fs,"config","settings"),s=>{
@@ -968,6 +1423,10 @@ function startData(){
     if(S.isAdmin && S.settings?.deadline && S.settings.deadlineMin==null) setDoc(doc(fs,"config","settings"),{deadlineMin:parseHM(S.settings.deadline)},{merge:true}).catch(e=>console.warn(e));
     safeRender();
   },e=>console.warn(e)));
+  // Các bữa chưa trả của chính mình (mọi ngày) để trả gộp. Đơn cũ chưa có trường uid thì không hiện ở đây.
+  unsubs.push(onSnapshot(query(collectionGroup(fs,"orders"),where("uid","==",S.uid),where("paid","==",false)),s=>{
+    S.debt=s.docs.map(d=>({...d.data(),day:d.ref.parent.parent.id})).filter(o=>isDayKey(o.day)); safeRender();
+  },e=>console.warn("debt:",e.code||e)));
   // Ngày đang nhận đơn (admin chọn). Không có thì là hôm nay.
   unsubs.push(onSnapshot(doc(fs,"config","current"),s=>{
     if(s.metadata.fromCache && !s.exists()) return;
@@ -979,7 +1438,7 @@ function startData(){
 }
 function stopData(){
   unsubs.forEach(u=>u()); unsubs=[]; dayUnsubs.forEach(u=>u()); dayUnsubs=[]; unsubUsers?.(); unsubUsers=null;
-  S.orders={}; S.users={}; S.menu=null; S.settings=null; S.images=null; S.imagesDay=null; S.loaded={menu:false,orders:false};
+  S.orders={}; S.users={}; S.debt=null; S.unpaid=null; S.unpaidErr=null; S.menu=null; S.settings=null; S.images=null; S.imagesDay=null; S.loaded={menu:false,orders:false};
 }
 /* ---------- bộ nhớ đệm cục bộ: mở app hiện dữ liệu ngay (vài ms), server trả về thì cập nhật ---------- */
 const CACHE_V=1;
