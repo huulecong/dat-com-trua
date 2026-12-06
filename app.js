@@ -589,9 +589,7 @@ function myReport(rows){
   const s=monthStats(rows), max=Math.max(...rows.map(o=>o.total)), mName=R.ym===ymOf(vnNow().key)?"Tháng này":monthLabel(R.ym);
   h+=`<div class="stats"><div class="stat hi"><b class="num">${kShort(s.total)}</b><span>tổng chi</span></div><div class="stat"><b class="num">${s.meals}</b><span>bữa</span></div><div class="stat"><b class="num">${kShort(s.avg)}</b><span>mỗi bữa</span></div></div>`;
   h+=`<p class="note${s.owe?" lock":""}"><span aria-hidden="true">${s.owe?"💸":"✅"}</span><span>${s.owe?`${mName} còn ${money(s.owe)} chưa trả · đã trả ${money(s.paid)}`:`${mName} đã trả đủ ${money(s.paid)}`}</span></p>`;
-  h+=`<div class="sec"><h2>Hay ăn nhất</h2><span>${s.dishes.length} món</span></div><ul class="dishes">`;
-  s.dishes.slice(0,3).forEach(([n,q],i)=>{ h+=`<li>${thumb(n,i)}<span class="nm">${esc(n)}</span><span class="qty num">×${q}</span></li>`; });
-  h+=`</ul><div class="sec"><h2>Từng bữa</h2><span class="num">${money(s.total)}</span></div>${payCard()}<ul class="days">`;
+  h+=`<div class="sec"><h2>Từng bữa</h2><span class="num">${money(s.total)}</span></div>${payCard()}<ul class="days">`;
   for(const o of rows.slice().reverse()){
     const chip=o.paid?`<span class="chip">Đã trả</span>`:o.paidClaim?`<span class="chip wait">Chờ xác nhận</span>`:`<span class="chip no">Chưa trả</span>`;
     const open=S.payOpen===o.day && !o.paid;

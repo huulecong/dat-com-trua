@@ -16,7 +16,7 @@ App dùng được ngay trên trình duyệt. Muốn có icon như app thật v�
 3. Trước giờ chốt vẫn đổi món hoặc **Huỷ đơn** được. Sau giờ chốt đơn bị khoá.
 4. **Thanh toán:** quét mã VietQR hiện trong app (đã có sẵn số tiền), hoặc bấm **Chép** để lấy số tài khoản và nội dung chuyển khoản. Chuyển xong bấm **✅ Tôi đã chuyển khoản**. Trạng thái đổi thành *Báo đã chuyển* rồi *Đã nhận* khi admin xác nhận.
 5. Tab **Tổng hợp**: xem hôm nay cả văn phòng đặt những gì.
-6. Tab **Cá nhân**: xem **chi tiêu từng tháng** (tổng tiền, số bữa, trung bình mỗi bữa, món hay ăn, từng bữa đã trả hay chưa). Bấm ‹ › để đổi tháng.
+6. Tab **Cá nhân**: xem **chi tiêu từng tháng** (tổng tiền, số bữa, trung bình mỗi bữa, từng bữa đã trả hay chưa). Bấm ‹ › để đổi tháng.
 7. **Trả bữa cũ:** tab **Cá nhân** → **Từng bữa**. Bữa chưa trả có nút **Trả ›** (mã QR riêng cho bữa đó). Nợ nhiều bữa thì bấm **Trả gộp** để có một mã QR cho tổng tiền. Chuyển xong bấm **✅ Tôi đã chuyển…**. Tab Chọn món chỉ hiện dòng nhắc *Bạn còn N bữa chưa trả*.
 
 ### Gợi ý món theo khẩu vị
