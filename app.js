@@ -406,17 +406,36 @@ function ticketView(d){
 }
 /* Công nợ: các bữa chưa trả (mọi ngày), trả gộp một lần bằng nội dung "CONGNO <mã>" */
 /* Giá thật của một bữa = số lượng × giá trong menu của chính ngày đó. KHÔNG tin "total" / "price" lưu trong đơn:
-   người dùng tự ghi đơn nên có thể sửa thành 0đ. Menu các ngày cũ tải một lần mỗi phiên (chỉ những ngày còn nợ). */
+   người dùng tự ghi đơn nên có thể sửa thành 0đ.
+   Tiết kiệm lượt đọc (gói free): giá menu của ngày đã chốt không bao giờ đổi nữa nên giữ luôn trên máy (chỉ id + tên + giá,
+   ~130 ngày). Mỗi ngày cũ chỉ tốn 1 lượt đọc một lần cho mỗi máy (2 lượt nếu menu đã bị xoá), mở app lại không đọc nữa. */
 const menuCache=new Map(), menuLoading=new Map();
-const menuOf = day => day===dayKey() && S.menu ? S.menu : menuCache.get(day); // undefined = chưa tải, null = không có menu
+const MENU_KEEP=130;
+let menuDisk=null;
+function menuSaved(){
+  if(!menuDisk){ try{ const c=JSON.parse(lsGet("menuPrices")||"null"); menuDisk=c?.v===1&&c.days?c.days:{}; }catch(e){ menuDisk={}; } }
+  return menuDisk;
+}
+function menuRemember(d,m){
+  if(!settledDay(d)) return; // ngày còn nhận đơn: admin còn sửa giá được, không giữ
+  const st=menuSaved(), cut=addDays(vnNow().key,-MENU_KEEP);
+  st[d]=m?{items:(m.items||[]).map(i=>({id:String(i.id),name:String(i.name||"").slice(0,120),price:toInt(i.price)}))}:null;
+  for(const k of Object.keys(st)) if(k<cut) delete st[k];
+  lsSet("menuPrices",JSON.stringify({v:1,days:st}));
+}
+function menuOf(day){ // undefined = chưa tải, null = không có menu
+  if(day===dayKey() && S.menu) return S.menu;
+  if(!menuCache.has(day) && settledDay(day) && day in menuSaved()) menuCache.set(day,menuSaved()[day]);
+  return menuCache.get(day);
+}
 // Bản giá lưu lúc admin xoá menu (cùng collection menus, ID không phải dạng ngày nên không ai nhầm là menu đang mở)
 const priceDoc = day => doc(fs,"menus",day+"-prices");
 function loadMenus(days){
   const need=[...new Set(days)].filter(d=>isDayKey(d) && menuOf(d)===undefined);
   return Promise.all(need.map(d=>{
     if(!menuLoading.has(d)) menuLoading.set(d,getDoc(doc(fs,"menus",d))
-      .then(async x=>{ if(x.exists()) return menuCache.set(d,x.data()); const p=await getDoc(priceDoc(d)); menuCache.set(d,p.exists()?p.data():null); })
-      .catch(e=>{ console.warn("menu "+d+":",e.code||e); menuCache.set(d,null); })
+      .then(async x=>{ const m=x.exists()?x.data():await getDoc(priceDoc(d)).then(p=>p.exists()?p.data():null); menuCache.set(d,m); menuRemember(d,m); })
+      .catch(e=>{ console.warn("menu "+d+":",e.code||e); menuCache.set(d,null); }) // lỗi mạng: chỉ nhớ trong phiên, không ghi xuống máy
       .finally(()=>menuLoading.delete(d)));
     return menuLoading.get(d);
   }));
@@ -1575,14 +1594,14 @@ function setAdmin(u,on){
 /* ---------- PWA & thông báo ---------- */
 // Service worker: cache để mở nhanh + nhận thông báo đẩy khi app đóng
 /* Bản mới: GitHub Pages cho trình duyệt giữ index.html tới 10 phút, còn app cài trên màn hình chính chỉ "thức dậy"
-   chứ không tải lại trang. Nên mỗi lần mở lại app thì hỏi index.html mới nhất (cache:"reload" cũng làm mới bộ nhớ đệm
-   của trình duyệt); khác phiên bản app.js đang chạy thì tải lại, trừ khi người dùng đang dở tay (giỏ hàng, khảo sát, soạn menu). */
+   chứ không tải lại trang. Nên mỗi lần mở lại app (tối đa 1 lần/phút) hỏi lại index.html (no-cache: không đổi thì máy chủ
+   chỉ trả 304, không tải lại file, không tốn lượt đọc Firebase); khác phiên bản app.js đang chạy thì tải lại, trừ khi người dùng đang dở tay (giỏ hàng, khảo sát, soạn menu). */
 const APP_V=new URL(import.meta.url).searchParams.get("v");
 let updAt=0;
 async function checkUpdate(){
   if(!APP_V || Date.now()-updAt<60000) return; updAt=Date.now();
   try{
-    const r=await fetch("./",{cache:"reload"}); if(!r.ok) return;
+    const r=await fetch("./",{cache:"no-cache"}); if(!r.ok) return;
     const v=((await r.text()).match(/app\.js\?v=(\d+)/)||[])[1];
     if(!v || v===APP_V || sessionStorage.getItem("updTo")===v) return; // đã tải lại cho bản này rồi thì thôi, tránh lặp
     if(S.cartDirty||S.survey||S.editing||S.busy||editing()){ toast("Có bản mới, đóng hẳn rồi mở lại app để cập nhật"); return; }
