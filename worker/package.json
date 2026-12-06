@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "deploy": "wrangler deploy",
+    "deploy": "npm test && wrangler deploy",
+    "test": "node --test",
     "logs": "wrangler tail"
   },
   "devDependencies": {

@@ -75,5 +75,15 @@ export function seed(users) {
   }
   // Minh Anh đã làm khảo sát (xem gợi ý ngay); những người khác chưa (xem luồng khảo sát)
   D["prefs/u_anh"] = { likes: ["Gà", "Canh, món thanh đạm", "Đậu hũ, rau, món chay"], avoid: ["Hải sản"], spicy: "Không ăn cay", goal: "Healthy, ít dầu mỡ", budget: 45000, variety: "Thích thử món mới", note: "Đang giảm cân, ưu tiên nhiều rau", updatedAt: Date.now() };
+  /* Tự đặt món: mỗi người một tình huống để kiểm tra (admin đăng menu ngày khác → xem ai được đặt món gì).
+     Menu đang mở coi như đã tự đặt rồi (sổ sent/auto) nên sửa menu hôm nay không đặt lại, đúng như Worker. */
+  const auto = (uid, extra) => { D[`prefs/${uid}`] = { likes: [], avoid: [], spicy: "", goal: "", budget: 0, variety: "", note: "", updatedAt: Date.now(), autoOn: true, autoCount: 1, autoMax: 0, ...extra }; };
+  D["prefs/u_anh"] = { ...D["prefs/u_anh"], autoOn: true, autoCount: 1, autoMax: 45000 };           // healthy, không hải sản, không cay
+  auto("u_tram", { likes: ["Cá", "Tôm, mực, hải sản"], autoCount: 2, autoMax: 55000, note: "Demo: 2 món, thích cá + hải sản" });
+  auto("u_linh", { avoid: ["Ăn chay"], note: "Demo: ăn chay, menu không có món chay thì không được đặt" });
+  auto("u_huy", { likes: ["Bò", "Món xào"], spicy: "Càng cay càng tốt", autoMax: 30000, note: "Demo: giá tối đa 30k" });
+  auto("u_bao", { likes: ["Heo / sườn"], note: "Demo: thích heo / sườn. Tự chọn món trước khi admin đăng thì không bị đè" });
+  auto("u_ha", { autoOn: false, likes: ["Gà"], note: "Demo: đã tắt tự đặt" });
+  D[`sent/auto-${active}`] = { postedAt: String(menu.postedAt), at: Date.now() };
   return D;
 }

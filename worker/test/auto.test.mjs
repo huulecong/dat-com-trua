@@ -1,0 +1,123 @@
+// Test luật tự đặt món (worker/src/auto.js). Chạy: cd worker && npm test
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { autoPick, autoGate, autoLogCheck, autoPlan, autoOrderDoc, normName } from "../src/auto.js";
+
+const fixed = () => 0; // bỏ phần ngẫu nhiên khi cùng điểm để kết quả cố định
+const MENU = [
+  { id: "ga", name: "Cơm gà luộc lá chanh", price: 35000 },
+  { id: "chien", name: "Cơm gà chiên giòn", price: 40000 },
+  { id: "bachi", name: "Cơm ba chỉ quay", price: 45000 },
+  { id: "bo", name: "Bún bò Huế cay", price: 45000 },
+  { id: "muc", name: "Cơm mực xào sa tế", price: 45000 },
+  { id: "tom", name: "Mì xào hải sản", price: 50000 },
+  { id: "cahoi", name: "Cơm cá hồi áp chảo", price: 55000 },
+  { id: "dauhu", name: "Cơm đậu hũ sốt cà", price: 30000 },
+  { id: "chay", name: "Cơm chay nấm xào", price: 30000 },
+  { id: "lac", name: "Xôi đậu phộng", price: 25000 },
+  { id: "trung", name: "Trứng ốp la thêm", price: 7000 },
+  { id: "tra", name: "Trà đào", price: 15000 },
+  { id: "free", name: "Canh tặng kèm", price: 0 }
+];
+const ids = list => list.map(i => i.id);
+
+test("tên món nhiều chữ khớp được từ khoá nhiều chữ (lỗi 2 dấu cách cũ)", () => {
+  assert.equal(normName("Xôi  đậu-phộng"), " xôi đậu phộng ");
+  assert.equal(normName("Mì xào HẢI SẢN"), " mì xào hải sản ");
+});
+
+test("dị ứng: không bao giờ chọn món có thứ không ăn được", () => {
+  const p = { autoOn: true, autoCount: 3, likes: ["Tôm, mực, hải sản", "Bún / phở / mì"], avoid: ["Hải sản", "Đậu phộng"] };
+  for (let k = 0; k < 50; k++) {
+    const got = ids(autoPick(MENU, p));
+    for (const bad of ["muc", "tom", "lac"]) assert.ok(!got.includes(bad), `chọn nhầm ${bad}: ${got}`);
+  }
+});
+
+test("ăn chay: không chọn món có thịt / cá / trứng; không có món chay thì không đặt", () => {
+  const p = { autoOn: true, autoCount: 3, avoid: ["Ăn chay"] };
+  assert.deepEqual(ids(autoPick(MENU, p, fixed)).sort(), ["chay", "dauhu", "lac"].sort());
+  const meatOnly = MENU.filter(i => ["ga", "bo", "bachi"].includes(i.id));
+  assert.deepEqual(autoPick(meatOnly, p), []);
+});
+
+test("ăn chay / không ăn heo: bắt cả tên món không ghi chữ \"thịt\"", () => {
+  const veg = { autoCount: 3, avoid: ["Ăn chay"] }, pork = { autoCount: 3, avoid: ["Heo"] };
+  for (const name of ["Cơm ba chỉ quay", "Mì xào hải sản", "Cơm cua rang", "Bún ốc", "Cơm trứng chiên thịt bằm", "Cơm thịt kho trứng", "Cơm sườn nướng", "Bánh mì pate", "Cháo lòng"])
+    assert.deepEqual(autoPick([{ id: "x", name, price: 30000 }], veg), [], `người ăn chay bị đặt: ${name}`);
+  for (const name of ["Cơm thịt kho trứng", "Cơm trứng chiên thịt bằm", "Cơm ba rọi chiên", "Cơm lạp xưởng", "Bún chả Hà Nội"])
+    assert.deepEqual(autoPick([{ id: "x", name, price: 30000 }], pork), [], `người không ăn heo bị đặt: ${name}`);
+  for (const name of ["Cơm chay nấm xào", "Cơm đậu hũ sốt cà", "Rau muống xào tỏi"])
+    assert.equal(autoPick([{ id: "x", name, price: 30000 }], veg).length, 1, `món chay bị bỏ nhầm: ${name}`);
+});
+
+test("không ăn cay: bỏ món cay / sa tế", () => {
+  const p = { autoOn: true, autoCount: 3, spicy: "Không ăn cay", likes: ["Bò", "Tôm, mực, hải sản"] };
+  for (let k = 0; k < 50; k++) {
+    const got = ids(autoPick(MENU, p));
+    assert.ok(!got.includes("bo") && !got.includes("muc"), got.join());
+  }
+});
+
+test("giá tối đa mỗi món: không chọn món đắt hơn", () => {
+  const p = { autoOn: true, autoCount: 3, autoMax: 35000 };
+  for (let k = 0; k < 50; k++) for (const it of autoPick(MENU, p)) assert.ok(it.price <= 35000, it.name);
+  assert.deepEqual(autoPick(MENU, { autoOn: true, autoMax: 20000 }), [], "không món nào rẻ đủ thì không đặt");
+});
+
+test("không tự đặt món thêm, đồ uống, món 0đ", () => {
+  const p = { autoOn: true, autoCount: 3, likes: ["Trứng"] };
+  for (let k = 0; k < 50; k++) {
+    const got = ids(autoPick(MENU, p));
+    for (const bad of ["trung", "tra", "free"]) assert.ok(!got.includes(bad), got.join());
+  }
+});
+
+test("số món: đúng autoCount, giới hạn 1–3", () => {
+  assert.equal(autoPick(MENU, { autoCount: 2 }).length, 2);
+  assert.equal(autoPick(MENU, { autoCount: 9 }).length, 3);
+  assert.equal(autoPick(MENU, { autoCount: 0 }).length, 1);
+  assert.equal(autoPick(MENU, {}).length, 1);
+});
+
+test("ưu tiên món thích + mục tiêu healthy", () => {
+  const p = { autoOn: true, autoCount: 1, likes: ["Gà", "Canh, món thanh đạm"], goal: "Healthy, ít dầu mỡ" };
+  assert.deepEqual(ids(autoPick(MENU, p, fixed)), ["ga"]); // gà + luộc + healthy, gà chiên bị trừ điểm
+});
+
+test("cổng: chỉ đặt khi menu còn nhận đơn và có món", () => {
+  const now = Date.parse("2026-12-07T01:00:00Z");
+  const m = { items: MENU, postedAt: 123, status: "auto" };
+  assert.equal(autoGate(null, now + 1, now).skipped, "Chưa có menu");
+  assert.equal(autoGate(m, now - 1, now).skipped, "Đã chốt đơn");
+  assert.equal(autoGate({ ...m, status: "closed" }, now + 1e6, now).skipped, "Đã chốt đơn");
+  assert.equal(autoGate({ ...m, status: "open" }, now - 1, now).skipped, undefined, "admin mở thêm giờ vẫn đặt");
+  assert.equal(autoGate({ ...m, items: [] }, now + 1, now).skipped, "Chưa có menu");
+  assert.equal(autoGate(m, now + 1, now).mark, "123");
+});
+
+test("sổ đã đặt: mỗi menu một lần, sửa menu cùng ngày không đặt lại", () => {
+  assert.equal(autoLogCheck(null, "123"), null);
+  assert.equal(autoLogCheck({ postedAt: "123" }, "123"), "Đã tự đặt cho menu này");
+  assert.equal(autoLogCheck({ postedAt: "100" }, "123"), "Chỉ tự đặt khi có menu mới");
+});
+
+test("lên đơn: bỏ người tắt tự đặt, người đã có đơn, người không có món hợp", () => {
+  const people = [
+    { uid: "a", name: "An", p: { autoOn: true, autoCount: 2, autoMax: 45000 } },
+    { uid: "b", name: "Bình", p: { autoOn: true } },                       // đã tự chọn món → không đè
+    { uid: "c", name: "Chi", p: { autoOn: false } },                       // đã tắt
+    { uid: "d", name: "Dũng", p: { autoOn: true, autoMax: 10000 } },       // không món nào đủ rẻ
+    { uid: "e", name: "  Em  ", p: { autoOn: true, avoid: ["Ăn chay"] } }
+  ];
+  const plan = autoPlan(MENU, people, new Set(["b"]), fixed);
+  assert.deepEqual(plan.map(o => o.uid), ["a", "e"]);
+  const a = plan[0];
+  assert.equal(a.lines.length, 2);
+  assert.equal(a.total, a.lines.reduce((s, i) => s + i.price * i.qty, 0));
+  assert.ok(a.lines.every(i => i.qty === 1 && typeof i.id === "string"));
+  assert.equal(plan[1].name, "Em");
+  const doc = autoOrderDoc(a, 42);
+  assert.deepEqual(Object.keys(doc).sort(), ["at", "auto", "items", "name", "note", "paid", "paidClaim", "total", "uid"]);
+  assert.equal(doc.auto, true); assert.equal(doc.paid, false); assert.equal(doc.uid, "a");
+});

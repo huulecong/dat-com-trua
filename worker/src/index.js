@@ -13,6 +13,8 @@
  * Khoá Gemini nằm trong secret GEMINI_API_KEY (chỉ Worker dùng, trình duyệt không thấy).
  */
 
+import { autoGate, autoLogCheck, autoPlan, autoOrderDoc } from "./auto.js"; // luật tự đặt món (dùng chung với test + demo)
+
 const TZ = "Asia/Ho_Chi_Minh";
 const CHUNK = 30; // số máy gửi mỗi lần chạy (chừa chỗ cho các lệnh gọi Firestore + tự đặt món, giới hạn 50 của gói Free)
 const enc = new TextEncoder();
@@ -258,38 +260,6 @@ async function notifyMenu(env) {
  * Chạy một lần cho mỗi menu (sổ sent/auto-{ngày} ghi postedAt). Chỉ đặt cho người bật prefs.autoOn
  * và CHƯA có đơn ngày đó (ghi kèm điều kiện "chưa tồn tại" nên không bao giờ đè đơn tự chọn).
  * Chọn món bằng chấm điểm theo khảo sát (giống gợi ý nhanh trên app), không tốn lượt Gemini. */
-const KW = {
-  "Gà": / gà | vịt /, "Heo / sườn": / heo | lợn | sườn | ba chỉ | xá xíu | chả | giò | thịt kho | thịt luộc | thịt rang /, "Bò": / bò /, "Cá": / cá /,
-  "Tôm, mực, hải sản": / tôm | mực | hải sản | cua | nghêu | sò | ốc /, "Trứng": / trứng /, "Đậu hũ, rau, món chay": / đậu | rau | chay | nấm | salad /,
-  "Bún / phở / mì": / bún | phở | mì | miến | hủ tiếu | nui | bánh canh /, "Món kho đậm đà": / kho | rim | ram /, "Món xào": / xào /,
-  "Canh, món thanh đạm": / canh | luộc | hấp /, "Món chiên giòn": / chiên | rán | giòn | quay /,
-  "Heo": / heo | lợn | sườn | ba chỉ | xá xíu | chả | giò /, "Hải sản": / tôm | mực | hải sản | cua | nghêu | sò | ốc /,
-  "Đậu phộng": / đậu phộng | lạc /, "Nội tạng": / lòng | gan | dồi | tim | cật | bao tử /,
-  "Ăn chay": / gà | vịt | heo | lợn | sườn | bò | cá | tôm | mực | thịt | chả | giò | trứng /, "cay": / cay | ớt | sa tế | xả ớt | sả ớt /
-};
-// Món thêm / đồ uống: không tự đặt thay cho suất chính
-const EXTRA = / thêm | trà | nước ngọt | nước suối | cà phê | cafe | sinh tố | chè | sữa | coca | pepsi | bia /;
-const normName = n => " " + String(n || "").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu," ") + " ";
-function autoPick(items, p) {
-  const count = Math.min(3, Math.max(1, Math.round(+p.autoCount || 1)));
-  const max = Math.max(0, Math.round(+p.autoMax || 0));
-  const likes = Array.isArray(p.likes) ? p.likes : [], avoid = Array.isArray(p.avoid) ? p.avoid : [];
-  const scored = [];
-  for (const it of items) {
-    const s = normName(it.name), price = Math.round(+it.price || 0);
-    if (!price || (max && price > max) || EXTRA.test(s)) continue;
-    if (avoid.some(a => KW[a]?.test(s))) continue;
-    if (p.spicy === "Không ăn cay" && KW.cay.test(s)) continue;
-    let score = 0;
-    for (const l of likes) if (KW[l]?.test(s)) score += 2;
-    if (p.budget && price > p.budget) score -= 3;
-    if (/Healthy|nhẹ/.test(p.goal || "")) { if (/ luộc | hấp | canh | rau | salad | áp chảo /.test(s)) score += 1; if (KW["Món chiên giòn"].test(s)) score -= 1; }
-    if (/đạm/.test(p.goal || "") && / gà | bò | cá | trứng | ức /.test(s)) score += 1;
-    if (p.spicy === "Càng cay càng tốt" && KW.cay.test(s)) score += 1;
-    scored.push({ it, score: score + Math.random() * 0.5 }); // cùng điểm thì đổi món ngẫu nhiên cho đỡ ngán
-  }
-  return scored.sort((a, b) => b.score - a.score).slice(0, count).map(x => x.it);
-}
 async function fsBatchWrite(env, writes) { // không nguyên tử: mỗi lệnh ghi thành công / thất bại riêng
   if (!writes.length) return [];
   const r = await fetch(`${base(env)}:batchWrite`, {
@@ -302,14 +272,14 @@ const kmoney = n => n % 1000 ? `${n.toLocaleString("vi-VN")}đ` : `${n / 1000}k`
 async function autoOrder(env, day, menu, cfg) {
   const done = {};
   const close = closeAtOf(menu, day, cfg);
-  if (menu.status === "closed" || (menu.status !== "open" && close <= Date.now())) return { done, skipped: "Đã chốt đơn" };
-  const items = (Array.isArray(menu.items) ? menu.items : []).filter(i => typeof i?.id === "string" && i.name).slice(0, 40);
-  if (!items.length) return { done, skipped: "Chưa có menu" };
-  const logId = `sent/auto-${day}`, mark = String(menu.postedAt || "");
+  const gate = autoGate(menu, close, Date.now());
+  if (gate.skipped) return { done, skipped: gate.skipped };
+  const logId = `sent/auto-${day}`;
   const log = await fsGet(env, logId);
-  if (log && log.postedAt === mark) return { done, skipped: "Đã tự đặt cho menu này" };
-  await fsSet(env, logId, { postedAt: mark, at: Date.now() }); // ghi trước để không đặt trùng
-  if (log) return { done, skipped: "Chỉ tự đặt khi có menu mới" }; // admin sửa menu cùng ngày: không đặt lại
+  if (log && log.postedAt === gate.mark) return { done, skipped: autoLogCheck(log, gate.mark) };
+  await fsSet(env, logId, { postedAt: gate.mark, at: Date.now() }); // ghi trước để không đặt trùng
+  const skip = autoLogCheck(log, gate.mark);
+  if (skip) return { done, skipped: skip };
 
   const prefs = await fsQuery(env, { from: [{ collectionId: "prefs" }], where: { fieldFilter: { field: { fieldPath: "autoOn" }, op: "EQUAL", value: { booleanValue: true } } } });
   if (!prefs.length) return { done };
@@ -317,21 +287,13 @@ async function autoOrder(env, day, menu, cfg) {
   const todo = prefs.map(d => ({ uid: d.name.split("/").pop(), p: fields(d.fields) })).filter(x => !ordered.has(x.uid));
   if (!todo.length) return { done };
   const users = await fsBatchGet(env, todo.map(x => `users/${x.uid}`));
-  const writes = [], meta = [];
-  for (const { uid, p } of todo) {
-    const pick = autoPick(items, p);
-    if (!pick.length) continue;
-    const lines = pick.map(i => ({ id: i.id, name: clip(i.name, 120), price: Math.round(+i.price || 0), qty: 1 }));
-    const total = lines.reduce((a, i) => a + i.price, 0);
-    const name = clip(users[`users/${uid}`]?.name || "Bạn", 100);
-    writes.push({
-      update: { name: docName(env, `days/${day}/orders/${uid}`), fields: toF({ name, uid, items: lines, note: "", total, at: Date.now(), paidClaim: false, paid: false, auto: true }) },
-      currentDocument: { exists: false }
-    });
-    meta.push({ uid, lines, total });
-  }
-  const ok = await fsBatchWrite(env, writes);
-  meta.forEach((m, k) => {
+  const plan = autoPlan(gate.items, todo.map(x => ({ ...x, name: users[`users/${x.uid}`]?.name })), ordered);
+  const now = Date.now();
+  const ok = await fsBatchWrite(env, plan.map(o => ({
+    update: { name: docName(env, `days/${day}/orders/${o.uid}`), fields: toF(autoOrderDoc(o, now)) },
+    currentDocument: { exists: false }
+  })));
+  plan.forEach((m, k) => {
     if (!ok[k]) return; // đã có đơn tự chọn (vừa đặt xong) → bỏ qua
     done[m.uid] = {
       title: `🤖 Đã tự đặt cơm trưa ${dayWord(day)}`,

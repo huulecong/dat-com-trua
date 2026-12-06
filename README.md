@@ -29,6 +29,10 @@ Tab **Cá nhân** → **Trợ lý bữa trưa** → bật công tắc **Tự đ�
 - Không có món nào hợp (ví dụ mọi món đều đắt hơn giá tối đa) thì không đặt, bạn vẫn được nhắc như bình thường.
 - Cài đặt lần đầu: `firebase deploy --only firestore:rules` và `cd worker && npx wrangler deploy`.
 
+**Kiểm tra tự đặt trước khi deploy:**
+- Luật chọn món nằm ở `worker/src/auto.js`. Worker thật, app (gợi ý món) và bản demo cùng dùng file này. Chạy `cd worker && npm test` để kiểm tra (dị ứng, ăn chay, không ăn cay, giá tối đa, không đè đơn tự chọn, sửa menu không đặt lại). `npm run deploy` chỉ deploy khi test qua.
+- Thử cả luồng trên máy: `node demo/serve.mjs` → mở http://localhost:8765/?reset=1 → đăng nhập **Quản Lý BonBon** → **Quản lý** → tạo menu ngày mới → **Đăng menu**. Thông báo hiện *🤖 đã tự đặt cho N người*. Đổi sang người khác (nút 🧪) để xem đơn *🤖 tự đặt*. Dữ liệu mẫu có sẵn: Minh Anh (healthy, không hải sản, tối đa 45k), Ngọc Trâm (2 món, thích cá + hải sản), Khánh Linh (ăn chay), Gia Huy (tối đa 30k), Quốc Bảo (thích heo), Thu Hà (đã tắt).
+
 ### Bật thông báo
 Bấm biểu tượng **chuông** → **Cho phép thông báo** → **Gửi thử cho máy này** để kiểm tra. Bạn sẽ được báo khi có menu mới và được nhắc 15 phút trước giờ chốt nếu chưa đặt. Thông báo vẫn đến khi app đã đóng.
 

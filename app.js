@@ -2,6 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, initializeFirestore, memoryLocalCache, doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch, deleteField, query, where, collectionGroup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, ALLOWED_DOMAIN, APP_CHECK_SITE_KEY, VAPID_KEY, PUSH_WORKER_URL } from "./config.js?v=9";
+import { KW, normName } from "./worker/src/auto.js?v=1";
 
 performance.mark?.("app:start"); // đo tốc độ mở app (DevTools → Performance)
 const TZ = "Asia/Ho_Chi_Minh";
@@ -837,16 +838,7 @@ async function autoSave(patch){
 }
 
 /* Gợi ý món: chấm điểm nhanh trên máy (luôn có), rồi hỏi Gemini qua Worker (có lý do, xét cả lịch sử ăn). */
-const KW = {
-  "Gà":/ gà | vịt /, "Heo / sườn":/ heo | lợn | sườn | ba chỉ | xá xíu | chả | giò | thịt kho | thịt luộc | thịt rang /, "Bò":/ bò /, "Cá":/ cá /,
-  "Tôm, mực, hải sản":/ tôm | mực | hải sản | cua | nghêu | sò | ốc /, "Trứng":/ trứng /, "Đậu hũ, rau, món chay":/ đậu | rau | chay | nấm | salad /,
-  "Bún / phở / mì":/ bún | phở | mì | miến | hủ tiếu | nui | bánh canh /, "Món kho đậm đà":/ kho | rim | ram /, "Món xào":/ xào /,
-  "Canh, món thanh đạm":/ canh | luộc | hấp /, "Món chiên giòn":/ chiên | rán | giòn | quay /,
-  "Heo":/ heo | lợn | sườn | ba chỉ | xá xíu | chả | giò /, "Hải sản":/ tôm | mực | hải sản | cua | nghêu | sò | ốc /,
-  "Đậu phộng":/ đậu phộng | lạc /, "Nội tạng":/ lòng | gan | dồi | tim | cật | bao tử /,
-  "Ăn chay":/ gà | vịt | heo | lợn | sườn | bò | cá | tôm | mực | thịt | chả | giò | trứng /, "cay":/ cay | ớt | sa tế | xả ớt | sả ớt /
-};
-const normName = n => " "+String(n||"").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu," ")+" ";
+// Từ khoá món theo khảo sát: dùng chung với Worker tự đặt (worker/src/auto.js), sửa ở đó
 function localPicks(){
   const p=S.prefs||{}, out=[];
   for(const it of S.menu?.items||[]){
@@ -1668,7 +1660,7 @@ async function pushApi(path,body){
   if(!r.ok) throw new Error(j.error||("lỗi "+r.status));
   return j;
 }
-const sentMsg = j => j.skipped ? j.skipped : `🔔 Đã gửi thông báo tới ${j.ok}/${j.total} máy`;
+const sentMsg = j => (j.skipped ? j.skipped : `🔔 Đã gửi thông báo tới ${j.ok}/${j.total} máy`)+(j.auto?` · 🤖 đã tự đặt cho ${j.auto} người`:"");
 async function saveToken(token){
   await setDoc(doc(fs,"pushTokens",token),{uid:S.uid,ua:navigator.userAgent.slice(0,200),updatedAt:Date.now()});
   lsSet("push:"+S.uid,S.today.key+"|"+token);
