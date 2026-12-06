@@ -16,7 +16,7 @@ App dùng được ngay trên trình duyệt. Muốn có icon như app thật v�
 3. Trước giờ chốt vẫn đổi món hoặc **Huỷ đơn** được. Sau giờ chốt đơn bị khoá.
 4. **Thanh toán:** quét mã VietQR hiện trong app (đã có sẵn số tiền), hoặc bấm **Chép** để lấy số tài khoản và nội dung chuyển khoản. Chuyển xong bấm **✅ Tôi đã chuyển khoản**. Trạng thái đổi thành *Báo đã chuyển* rồi *Đã nhận* khi admin xác nhận.
 5. Tab **Tổng hợp**: xem hôm nay cả văn phòng đặt những gì.
-6. Tab **Cá nhân**: xem **chi tiêu từng tháng** (tổng tiền, số bữa, trung bình mỗi bữa, từng bữa đã trả hay chưa). Bấm ‹ › để đổi tháng.
+6. Tab **Cá nhân** (hoặc bấm avatar góc trên): còn nợ thì thẻ **Bạn còn nợ** nằm ngay đầu trang; bên dưới là **Trợ lý bữa trưa** (khẩu vị, tự đặt), **Chi tiêu** từng tháng (tổng tiền, biểu đồ từng ngày, đã trả / còn nợ, món hay ăn) và **Từng bữa**. Bấm ‹ › để đổi tháng. Nút **Đăng xuất** nằm ở đầu tab này.
 7. **Trả bữa cũ:** tab **Cá nhân** → **Từng bữa**. Bữa chưa trả có nút **Trả ›** (mã QR riêng cho bữa đó). Nợ nhiều bữa thì bấm **Trả gộp** để có một mã QR cho tổng tiền. Chuyển xong bấm **✅ Tôi đã chuyển…**. Tab Chọn món chỉ hiện dòng nhắc *Bạn còn N bữa chưa trả*.
 
 ### Gợi ý món theo khẩu vị
@@ -24,7 +24,7 @@ Tab **Cá nhân** → **Khảo sát khẩu vị** (30 giây): món thích, món 
 Sau đó tab **Chọn món** có thẻ **✨ Gợi ý cho bạn**: AI (Gemini) chọn tối đa 3 món trong menu hôm nay kèm lý do, có xét các món bạn đã ăn 14 ngày qua, và cảnh báo món nên tránh. Bấm **Chọn** để cho món vào giỏ. AI chưa trả lời được thì app vẫn gợi ý nhanh theo khảo sát.
 
 ### Tự đặt món khi có menu mới
-Tab **Cá nhân** → **🤖 Bật tự đặt** (cần làm khảo sát trước). Chọn **mấy món** (1–3) và **giá mỗi món tối đa** (chọn nhanh hoặc nhập số). Khi admin đăng menu mới, app tự chọn món hợp khảo sát (bỏ món bạn không ăn được, món cay nếu không ăn cay, đồ uống / cơm thêm) và đặt giúp bạn, kèm thông báo báo món. Đơn tự đặt có chữ *🤖 tự đặt*, vẫn đổi hoặc huỷ được trước giờ chốt.
+Tab **Cá nhân** → **Trợ lý bữa trưa** → bật công tắc **Tự đặt khi có menu mới** (cần làm khảo sát trước). Chọn **mấy món** (1–3) và **giá mỗi món tối đa** (chọn nhanh hoặc nhập số). Khi admin đăng menu mới, app tự chọn món hợp khảo sát (bỏ món bạn không ăn được, món cay nếu không ăn cay, đồ uống / cơm thêm) và đặt giúp bạn, kèm thông báo báo món. Đơn tự đặt có chữ *🤖 tự đặt*, vẫn đổi hoặc huỷ được trước giờ chốt.
 - Không đè đơn bạn đã tự chọn. Admin chỉ sửa / thêm món vào menu đã đăng thì không đặt lại.
 - Không có món nào hợp (ví dụ mọi món đều đắt hơn giá tối đa) thì không đặt, bạn vẫn được nhắc như bình thường.
 - Cài đặt lần đầu: `firebase deploy --only firestore:rules` và `cd worker && npx wrangler deploy`.

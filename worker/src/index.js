@@ -269,7 +269,7 @@ const KW = {
 };
 // Món thêm / đồ uống: không tự đặt thay cho suất chính
 const EXTRA = / thêm | trà | nước ngọt | nước suối | cà phê | cafe | sinh tố | chè | sữa | coca | pepsi | bia /;
-const normName = n => " " + String(n || "").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "  ") + " ";
+const normName = n => " " + String(n || "").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu," ") + " ";
 function autoPick(items, p) {
   const count = Math.min(3, Math.max(1, Math.round(+p.autoCount || 1)));
   const max = Math.max(0, Math.round(+p.autoMax || 0));

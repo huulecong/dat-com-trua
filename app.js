@@ -290,7 +290,7 @@ function signInView(){
 }
 /* Emoji minh hoạ theo tên món */
 const DISH=[[/ gà | vịt /,"🍗"],[/ sườn | heo | thịt | ba chỉ | xá xíu | chả | giò /,"🍖"],[/ bò /,"🥩"],[/ cá /,"🐟"],[/ tôm | mực | hải sản | cua | nghêu /,"🦐"],[/ bún | phở | mì | miến | hủ tiếu | nui | bánh canh | cháo /,"🍜"],[/ chay | rau | salad | đậu | nấm /,"🥗"],[/ trứng /,"🍳"],[/ bánh mì /,"🥖"],[/ trà | nước | cà phê | sinh tố | chè | sữa /,"🧋"],[/ cơm /,"🍚"]];
-const dishEmoji = name => { const s=" "+String(name||"").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu,"  ")+" "; for(const [re,e] of DISH) if(re.test(s)) return e; return "🍱"; };
+const dishEmoji = name => { const s=" "+String(name||"").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu," ")+" "; for(const [re,e] of DISH) if(re.test(s)) return e; return "🍱"; };
 const thumb = (name,i) => `<span class="thumb t${i%6}" aria-hidden="true">${dishEmoji(name)}</span>`;
 
 /* ---------- order tab ---------- */
@@ -405,11 +405,38 @@ function ticketView(d){
   </section>`;
 }
 /* Công nợ: các bữa chưa trả (mọi ngày), trả gộp một lần bằng nội dung "CONGNO <mã>" */
+/* Giá thật của một bữa = số lượng × giá trong menu của chính ngày đó. KHÔNG tin "total" / "price" lưu trong đơn:
+   người dùng tự ghi đơn nên có thể sửa thành 0đ. Menu các ngày cũ tải một lần mỗi phiên (chỉ những ngày còn nợ). */
+const menuCache=new Map(), menuLoading=new Map();
+const menuOf = day => day===dayKey() && S.loaded.menu ? S.menu : menuCache.get(day); // undefined = chưa tải, null = không có menu
+function loadMenus(days){
+  const need=[...new Set(days)].filter(d=>isDayKey(d) && menuOf(d)===undefined);
+  return Promise.all(need.map(d=>{
+    if(!menuLoading.has(d)) menuLoading.set(d,getDoc(doc(fs,"menus",d))
+      .then(x=>menuCache.set(d,x.exists()?x.data():null))
+      .catch(e=>{ console.warn("menu "+d+":",e.code||e); menuCache.set(d,null); })
+      .finally(()=>menuLoading.delete(d)));
+    return menuLoading.get(d);
+  }));
+}
+// Gọi trong lúc vẽ: tải menu còn thiếu rồi vẽ lại một lần (lỗi thì coi như không có menu, không lặp)
+function wantMenus(days){ const n=[...new Set(days)].filter(d=>isDayKey(d) && menuOf(d)===undefined && !menuLoading.has(d)); if(n.length) loadMenus(n).then(()=>safeRender()); }
+const toInt = v => Math.max(0,Math.round(+v||0));
+function costOf(o){
+  const items=Array.isArray(o?.items)?o.items.filter(i=>i&&typeof i==="object"):[], m=menuOf(o?.day);
+  const stored=items.reduce((a,i)=>a+toInt(i.price)*toInt(i.qty),0);
+  if(!m) return {total:stored, pending:m===undefined, bad:stored!==toInt(o?.total)}; // menu đã bị xoá: tính theo giá lưu trong đơn
+  const byId=new Map((m.items||[]).map(i=>[i.id,i]));
+  const total=items.reduce((a,i)=>{ const x=byId.get(i.id); return a+(x?toInt(x.price)*toInt(i.qty):0); },0);
+  return {total, bad:total!==toInt(o?.total)};
+}
+const priced = list => list.map(o=>{ const c=costOf(o); return {...o,total:c.total,bad:c.bad}; });
 function myDebt(){
   const today=myDay();
-  const list=(S.debt||[]).map(o=>o.day===dayKey()&&today?{...o,total:today.total}:o)
-    .filter(o=>+o.total>0).sort((a,b)=>a.day.localeCompare(b.day));
-  return {list,total:list.reduce((a,o)=>a+(+o.total),0)};
+  wantMenus((S.debt||[]).map(o=>o.day));
+  const list=priced(S.debt||[]).map(o=>o.day===dayKey()&&today?{...o,total:today.total}:o)
+    .filter(o=>o.total>0).sort((a,b)=>a.day.localeCompare(b.day));
+  return {list,total:list.reduce((a,o)=>a+o.total,0)};
 }
 // Tab Chọn món chỉ nhắc ngắn; trả từng bữa / trả gộp nằm ở tab Cá nhân → Từng bữa
 function debtHint(){
@@ -448,17 +475,25 @@ const kShort = n => n>=1e6 ? (n/1e6).toLocaleString("vi-VN",{maximumFractionDigi
    - Đã trả / chưa trả không lấy từ bản lưu mà từ danh sách "chưa trả" app đang nghe sẵn (S.debt, S.unpaid). */
 function histRow(day,uid,x){
   if(!x || typeof x!=="object" || !Array.isArray(x.items)) return null;
-  const items=x.items.map(i=>i&&typeof i==="object"?{name:String(i.name||"Món").slice(0,120),price:Math.max(0,Math.round(+i.price||0)),qty:Math.max(0,Math.round(+i.qty||0))}:null).filter(i=>i&&i.qty);
+  const items=x.items.map(i=>i&&typeof i==="object"?{id:String(i.id||""),name:String(i.name||"Món").slice(0,120),price:Math.max(0,Math.round(+i.price||0)),qty:Math.max(0,Math.round(+i.qty||0))}:null).filter(i=>i&&i.qty);
   if(!items.length) return null;
   return {day,uid,name:String(x.name||"").slice(0,100),items,note:String(x.note||"").slice(0,300),
     total:items.reduce((a,i)=>a+i.qty*i.price,0),paid:x.paid===true,paidClaim:x.paidClaim===true,hasUid:typeof x.uid==="string"};
 }
 const HIST_KEEP = { me:200, all:70 }; // số ngày giữ trên máy (cả văn phòng nặng hơn nên giữ ít hơn)
-function histCache(scope){ try{ const c=JSON.parse(lsGet(`hist:${S.uid}:${scope}`)||"null"); return c?.v===1&&c.days?c.days:{}; }catch(e){ return {}; } }
+// v2: dòng đã tính lại giá theo menu (v1 còn dùng giá lưu trong đơn nên bỏ)
+function histCache(scope){ try{ const c=JSON.parse(lsGet(`hist:${S.uid}:${scope}`)||"null"); return c?.v===2&&c.days?c.days:{}; }catch(e){ return {}; } }
+// Tính lại tên + giá theo menu của ngày đó (menu đã bị xoá thì giữ giá lưu trong đơn)
+function priceRow(r){
+  const m=menuOf(r.day); if(!m) return r;
+  const byId=new Map((m.items||[]).map(i=>[i.id,i]));
+  const items=r.items.map(i=>{ const x=byId.get(i.id); return x?{...i,name:String(x.name).slice(0,120),price:toInt(x.price)}:null; }).filter(Boolean);
+  return items.length?{...r,items,total:items.reduce((a,i)=>a+i.qty*i.price,0)}:null;
+}
 function histSave(scope,days){
   const cut=addDays(vnNow().key,-HIST_KEEP[scope]);
   for(const d of Object.keys(days)) if(d<cut) delete days[d];
-  lsSet(`hist:${S.uid}:${scope}`,JSON.stringify({v:1,days}));
+  lsSet(`hist:${S.uid}:${scope}`,JSON.stringify({v:2,days}));
 }
 // Ngày đã chốt hẳn: trước hôm nay và trước ngày đang nhận đơn
 const settledDay = d => d<vnNow().key && d<dayKey();
@@ -495,6 +530,9 @@ async function loadMonth(ym,all){
     if(all){ const s=await getDocs(collection(fs,"days",d,"orders")); snaps.push(...s.docs); return [d,s.docs.map(x=>histRow(d,x.id,x.data())).filter(Boolean)]; }
     const s=await getDoc(doc(fs,"days",d,"orders",S.uid)); return [d,s.exists()?[histRow(d,S.uid,s.data())].filter(Boolean):[]];
   }));
+  // Menu của các ngày vừa tải có đơn (mỗi ngày 1 lượt đọc, ngày đã chốt chỉ tải một lần vì kết quả được giữ trên máy)
+  await loadMenus(got.filter(([,r])=>r.length).map(([d])=>d));
+  for(const g of got) g[1]=g[1].map(priceRow).filter(Boolean);
   const fresh=Object.fromEntries(got);
   for(const [d,rows] of got) if(settledDay(d)) cache[d]=rows;
   histSave(scope,cache);
@@ -556,46 +594,95 @@ function adminHousekeeping(){
   adminHousekeeping.done=S.uid;
   setTimeout(()=>{ ensureLastArchive(); cleanupOldImages(); },1500);
 }
+/* Tab Cá nhân — thứ tự theo việc cần làm: (1) mình là ai + trạng thái, (2) nợ thì trả ngay,
+   (3) trợ lý bữa trưa (khẩu vị, tự đặt), (4) chi tiêu tháng, (5) từng bữa. Khảo sát mở thành màn riêng. */
 function meView(){
   openReport(); ensurePrefs(); adminHousekeeping();
-  const cur=ymOf(vnNow().key);
-  let h=`<section class="hero"><span class="hero-art" aria-hidden="true">📊</span><p class="hero-k">${esc(S.myName||"")}</p><h1>Chi tiêu & khẩu vị</h1></section>`;
-  h+=S.survey ? surveyView() : prefsCard()+autoCard();
-  if(S.isAdmin) h+=`<div class="seg" role="group" aria-label="Xem báo cáo của" style="margin-top:18px">
+  if(S.survey) return surveyView();
+  let h=profileHead();
+  if(S.isAdmin) h+=`<div class="seg me-scope" role="group" aria-label="Xem báo cáo của">
     <button data-act="repScope" data-v="me" aria-pressed="${R.scope==="me"}">Của tôi</button><button data-act="repScope" data-v="all" aria-pressed="${R.scope==="all"}">Cả văn phòng</button></div>`;
-  h+=`<div class="monthbar"><button class="round press" data-act="repMonth" data-v="-1" aria-label="Tháng trước">‹</button><b>${esc(monthLabel(R.ym))}</b>
-    <button class="round press" data-act="repMonth" data-v="1" aria-label="Tháng sau" ${R.ym>=cur?"disabled":""}>›</button></div>`;
-  if(R.err) return h+`<p class="note lock"><span aria-hidden="true">⚠️</span><span>Chưa tải được báo cáo (${esc(R.err)}). <button class="link" data-act="repReload" style="padding:0">Thử lại</button></span></p>`;
-  if(!R.rows) return h+(R.scope==="me"?payCard():"")+skeleton();
-  return h+(R.scope==="all" ? teamReport(liveRows(R.rows,true)) : myReport(liveRows(R.rows,false)));
+  if(R.scope==="all"){
+    h+=monthNav("monthbar");
+    if(R.err) return h+reportErr();
+    return h+(R.rows ? teamReport(liveRows(R.rows,true)) : skeleton());
+  }
+  const rows=R.rows&&!R.err ? liveRows(R.rows,false) : null;
+  return h+payCard()+assistCard()+spendCard(rows)+(rows?.length?mealList(rows):"");
 }
-/* Trả tiền ngay trong "Từng bữa": thẻ trả gộp (mọi bữa chưa trả, kể cả tháng khác) + nút Trả ở từng bữa */
+const reportErr = () => `<p class="note lock"><span aria-hidden="true">⚠️</span><span>Chưa tải được báo cáo (${esc(R.err)}). <button class="link" data-act="repReload" style="padding:0">Thử lại</button></span></p>`;
+function monthNav(cls){
+  return `<div class="${cls}"><button class="round press" data-act="repMonth" data-v="-1" aria-label="Tháng trước">‹</button><b>${esc(monthLabel(R.ym))}</b>
+    <button class="round press" data-act="repMonth" data-v="1" aria-label="Tháng sau" ${R.ym>=ymOf(vnNow().key)?"disabled":""}>›</button></div>`;
+}
+// Đầu trang: ai đang đăng nhập + trạng thái quan trọng nhất dạng chip (nợ, tự đặt). Đăng xuất nằm ở đây, không ở avatar.
+function profileHead(){
+  const d=S.debt?myDebt():null, a=hasPrefs()?autoOf(S.prefs):null;
+  const chips=[
+    d ? (d.list.length?`<button class="chip no press" data-act="goPay">💸 Còn nợ ${money(d.total)}</button>`:`<span class="chip">✓ Đã trả hết</span>`) : "",
+    a?.autoOn ? `<button class="chip info press" data-act="goAuto">🤖 Tự đặt đang bật</button>` : "",
+    S.isAdmin ? `<span class="chip wait">Admin</span>` : ""
+  ].filter(Boolean).join("");
+  return `<section class="me-head">
+    <span class="me-av" aria-hidden="true">${esc(firstName().charAt(0).toUpperCase())}</span>
+    <div class="me-id"><b>${esc(S.myName||"Bạn")}</b><small>${esc(S.authUser?.email||"")}</small></div>
+    <button class="link muted me-out" data-act="signOut">Đăng xuất</button>
+    ${chips?`<div class="me-chips">${chips}</div>`:""}
+  </section>`;
+}
+/* Trả tiền: thẻ trả gộp (mọi bữa chưa trả, kể cả tháng khác) ở đầu trang + nút Trả ở từng bữa.
+   Hết nợ thì không có thẻ (chip "Đã trả hết" ở đầu trang đã đủ). */
 const payClaimBtn = (act,day,label) => `<button class="btn block press" data-act="${act}"${day?` data-day="${esc(day)}"`:""}>${label}</button>`;
 function payCard(){
   if(!S.debt) return "";
   const {list,total}=myDebt();
-  if(!list.length) return `<p class="note" id="payCard"><span aria-hidden="true">✅</span><span>Bạn đã trả hết, không còn bữa nào nợ.</span></p>`;
-  const open=S.payOpen==="all", single=list.length===1, todo=list.filter(o=>!o.paidClaim);
+  if(!list.length) return "";
+  const open=S.payOpen==="all", single=list.length===1, todo=list.filter(o=>!o.paidClaim), wait=list.length-todo.length;
   return `<section class="ticket paycard" id="payCard" aria-label="Các bữa chưa trả">
-    <div class="t-head"><div><p class="t-title">Chưa trả · ${list.length} bữa</p><p class="t-total num">${money(total)}</p></div>
-      <button class="btn small press" data-act="payToggle" data-v="all" aria-expanded="${open}">${open?"Đóng":single?"Trả":"Trả gộp"}</button></div>
-    <ul class="lines">${list.map(o=>`<li><span>${esc(dateLabel(o.day))}${o.paidClaim?" · chờ xác nhận":""}</span><span class="num">${money(o.total)}</span></li>`).join("")}</ul>
+    <div class="t-head"><div><p class="t-title">Bạn còn nợ · ${list.length} bữa${wait?` · ${wait} chờ xác nhận`:""}</p><p class="t-total num">${money(total)}</p></div>
+      <button class="btn small ${open?"ghost ":""}press" data-act="payToggle" data-v="all" aria-expanded="${open}">${open?"Đóng":single?"Trả ngay":"Trả gộp"}</button></div>
+    <ul class="lines">${(open||list.length<=4?list:list.slice(0,3)).map(o=>`<li><span>${esc(dateLabel(o.day))}${o.paidClaim?` <em class="wait">· chờ xác nhận</em>`:""}</span><span class="num">${money(o.total)}</span></li>`).join("")}
+      ${!open&&list.length>4?`<li><button class="link" data-act="payToggle" data-v="all" style="padding:0">+ ${list.length-3} bữa nữa</button></li>`:""}</ul>
     ${open?payBlock(total,single?dayInfo(list[0].day):debtInfo())+(todo.length?`<div class="t-foot">${payClaimBtn("payClaimAll","",`✅ Tôi đã chuyển ${single?"":"gộp "}${money(total)}`)}</div>`:""):""}
   </section>`;
 }
-function myReport(rows){
-  let h="";
-  if(!rows.length) return payCard()+`<div class="empty"><div class="art">🧾</div><h3>Chưa có bữa nào</h3><p>${esc(monthLabel(R.ym))} bạn chưa đặt cơm qua app.</p></div>`;
-  const s=monthStats(rows), max=Math.max(...rows.map(o=>o.total)), mName=R.ym===ymOf(vnNow().key)?"Tháng này":monthLabel(R.ym);
-  h+=`<div class="stats"><div class="stat hi"><b class="num">${kShort(s.total)}</b><span>tổng chi</span></div><div class="stat"><b class="num">${s.meals}</b><span>bữa</span></div><div class="stat"><b class="num">${kShort(s.avg)}</b><span>mỗi bữa</span></div></div>`;
-  h+=`<p class="note${s.owe?" lock":""}"><span aria-hidden="true">${s.owe?"💸":"✅"}</span><span>${s.owe?`${mName} còn ${money(s.owe)} chưa trả · đã trả ${money(s.paid)}`:`${mName} đã trả đủ ${money(s.paid)}`}</span></p>`;
-  h+=`<div class="sec"><h2>Từng bữa</h2><span class="num">${money(s.total)}</span></div>${payCard()}<ul class="days">`;
+// Chi tiêu tháng: số lớn + biểu đồ từng ngày + đã trả / còn nợ + món hay ăn
+function spendCard(rows){
+  const isCur=R.ym===ymOf(vnNow().key);
+  let h=`<div class="sec"><h2>Chi tiêu</h2></div><section class="card spend" aria-busy="${!rows&&!R.err}">${monthNav("monthbar")}`;
+  if(R.err) return h+reportErr()+`</section>`;
+  if(!rows) return h+`<div class="sp-sk" aria-hidden="true"><i></i><i></i><i></i></div><span class="sr">Đang tải</span></section>`;
+  if(!rows.length) return h+`<div class="sp-empty"><span aria-hidden="true">🧾</span><p>${isCur?"Tháng này":esc(monthLabel(R.ym))} bạn chưa đặt bữa nào qua app.</p></div></section>`;
+  const s=monthStats(rows), pct=s.total?Math.round(s.paid/s.total*100):100;
+  h+=`<div class="sp-big"><span class="eyebrow">${isCur?"Đã chi tháng này":"Tổng chi"}</span><b class="num">${money(s.total)}</b>
+    <span class="sp-sub">${s.meals} bữa · trung bình ${money(s.avg)} một bữa</span></div>`;
+  h+=spendChart(rows);
+  h+=`<div class="sp-pay"><div class="progress" role="progressbar" aria-label="Đã trả" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
+    <div class="sp-legend"><span>Đã trả <b class="num">${money(s.paid)}</b></span>${s.owe?`<span class="owe">Còn nợ <b class="num">${money(s.owe)}</b></span>`:`<span class="ok">✓ Đã trả đủ</span>`}</div></div>`;
+  if(s.dishes.length) h+=`<div class="sp-top"><p class="eyebrow">Hay ăn nhất</p><ul>${s.dishes.slice(0,3).map(([n,q],i)=>`<li>${thumb(n,i)}<span>${esc(n)}</span><b class="num">${q} lần</b></li>`).join("")}</ul></div>`;
+  return h+`</section>`;
+}
+// Mỗi ngày làm việc trong tháng một cột (ngày nghỉ chỉ hiện khi có đặt). Cột cam = chưa trả.
+function spendChart(rows){
+  const by={}; for(const o of rows) by[o.day]=(by[o.day]||0)+o.total;
+  const unpaid=new Set(rows.filter(o=>!o.paid).map(o=>o.day)), today=vnNow().key;
+  const days=monthDays(R.ym).filter(d=>by[d] || (wd=>wd>0&&wd<6)(new Date(d+"T00:00:00Z").getUTCDay()));
+  if(!days.length) return "";
+  const max=Math.max(...Object.values(by),1);
+  const bars=days.map(d=>{
+    const v=by[d]||0, cls=v?(unpaid.has(d)?"no":"on"):d>today?"fut":"off";
+    return `<i class="${cls}${d===today?" now":""}" style="--h:${v?Math.max(12,Math.round(v/max*100)):0}%" title="${esc(ddmm(d))}${v?`: ${money(v)}`:""}"></i>`;
+  }).join("");
+  return `<div class="sp-chart" role="img" aria-label="Chi tiêu từng ngày ${esc(monthLabel(R.ym))}">${bars}</div>
+    <div class="sp-axis"><span>${esc(ddmm(days[0]))}</span>${unpaid.size?`<span class="sp-key"><i></i>chưa trả</span>`:""}<span>${esc(ddmm(days[days.length-1]))}</span></div>`;
+}
+function mealList(rows){
+  let h=`<div class="sec"><h2>Từng bữa</h2><span>${rows.length} bữa</span></div><ul class="days">`;
   for(const o of rows.slice().reverse()){
-    const chip=o.paid?`<span class="chip">Đã trả</span>`:o.paidClaim?`<span class="chip wait">Chờ xác nhận</span>`:`<span class="chip no">Chưa trả</span>`;
     const open=S.payOpen===o.day && !o.paid;
     h+=`<li${open?` class="open"`:""}><div class="rm"><span class="d num">${esc(ddmm(o.day))}<small>${["CN","T2","T3","T4","T5","T6","T7"][new Date(o.day+"T00:00:00Z").getUTCDay()]}</small></span>
-      <span class="nm">${o.items.map(i=>`${i.qty>1?i.qty+" ":""}${esc(i.name)}`).join(", ")}<i class="bar" style="width:${Math.max(6,Math.round(o.total/max*100))}%"></i></span>
-      <span class="r"><b class="num">${money(o.total)}</b>${o.paid?chip:`<button class="paybtn press" data-act="payToggle" data-v="${esc(o.day)}" aria-expanded="${open}">${o.paidClaim?"Chờ xác nhận":"Trả"} ›</button>`}</span></div>
+      <span class="nm">${o.items.map(i=>`${i.qty>1?i.qty+" ":""}${esc(i.name)}`).join(", ")}</span>
+      <span class="r"><b class="num">${money(o.total)}</b>${o.paid?`<span class="chip">Đã trả</span>`:`<button class="paybtn${o.paidClaim?" wait":""} press" data-act="payToggle" data-v="${esc(o.day)}" aria-expanded="${open}">${o.paidClaim?"Chờ xác nhận":"Trả"} ›</button>`}</span></div>
       ${open?`<section class="daypay">${payBlock(o.total,dayInfo(o.day))}${o.paidClaim?`<p class="hint center">Đã báo chuyển khoản, chờ admin xác nhận.</p>`:`<div class="t-foot">${payClaimBtn("payClaim",o.day,"✅ Tôi đã chuyển khoản bữa này")}</div>`}</section>`:""}</li>`;
   }
   return h+`</ul>`;
@@ -659,30 +746,28 @@ function prefsSummary(p){
   const b=SURVEY.find(x=>x.k==="budget").o.find(o=>o[1]===p.budget);
   return [p.likes?.length?`Thích ${p.likes.join(", ").toLowerCase()}`:"", p.avoid?.length?`không ăn ${p.avoid.join(", ").toLowerCase()}`:"", p.spicy, p.goal, b&&p.budget?b[0].toLowerCase():""].filter(Boolean).join(" · ");
 }
-function prefsCard(){
-  if(S.prefsUid!==S.uid) return "";
-  if(!S.prefs) return `<section class="remind"><span class="ic">📝</span><div class="body"><p class="r-title">Khảo sát khẩu vị · 30 giây</p>
-    <p class="hint">Trả lời vài câu để app gợi ý món hợp với bạn mỗi ngày.</p><div class="row"><button class="btn small press" data-act="openSurvey">Bắt đầu</button></div></div></section>`;
-  return `<section class="remind"><span class="ic">😋</span><div class="body"><p class="r-title">Khẩu vị của bạn</p><p class="hint">${esc(prefsSummary(S.prefs))}${S.prefs.note?` · “${esc(S.prefs.note)}”`:""}</p>
-    <div class="row"><button class="btn small ghost press" data-act="openSurvey">Sửa khảo sát</button></div></div></section>`;
-}
+// Khảo sát: màn riêng (nút quay lại + thanh Lưu dính dưới), mỗi câu một thẻ đánh số
+const answered = (q,d) => q.multi ? d[q.k].length>0 : q.k==="budget" ? true : !!d[q.k];
 function surveyView(){
-  const d=S.survey;
-  let h=`<section class="card survey"><h2>Khảo sát khẩu vị</h2><p class="hint">Chỉ bạn xem được câu trả lời này.</p>`;
-  for(const q of SURVEY){
-    h+=`<p class="field">${esc(q.q)}${q.multi?` <small>(chọn nhiều)</small>`:""}</p><div class="chips" role="group" aria-label="${esc(q.q)}">`;
+  const d=S.survey, done=SURVEY.filter(q=>answered(q,d)).length;
+  let h=`<div class="ed-head"><button class="back press" data-act="cancelSurvey" aria-label="Quay lại">‹</button><h2>Khẩu vị của bạn</h2></div>
+    <p class="hint">Chỉ bạn xem được. App dùng để gợi ý món và tự đặt giúp bạn.</p>
+    <div class="sv-prog" aria-hidden="true"><i style="width:${Math.round(done/SURVEY.length*100)}%"></i></div>
+    <div class="survey">`;
+  SURVEY.forEach((q,n)=>{
+    h+=`<section class="card step${answered(q,d)?" done":""}"><h3><i>${answered(q,d)?"✓":n+1}</i>${esc(q.q)}${q.multi?`<span>chọn nhiều</span>`:""}</h3><div class="chips" role="group" aria-label="${esc(q.q)}">`;
     for(const o of q.o){ const v=optVal(o), on=q.multi?d[q.k].includes(v):d[q.k]===v;
       h+=`<button class="pick press" data-act="survPick" data-q="${q.k}" data-v="${esc(String(v))}" aria-pressed="${on}">${esc(optLabel(o))}</button>`; }
-    h+=`</div>`;
-  }
-  h+=`<label class="field" for="survNote">Ghi chú thêm</label><textarea id="survNote" rows="2" maxlength="200" placeholder="Ví dụ: đang ăn kiêng, thích nhiều rau, không ăn da gà…">${esc(d.note)}</textarea>
-    <div class="row" style="margin-top:14px"><button class="btn press" data-act="saveSurvey">Lưu khẩu vị</button><button class="link muted" data-act="cancelSurvey">Huỷ</button></div></section>`;
-  return h;
+    h+=`</div></section>`;
+  });
+  return h+`<section class="card step"><h3><i>✎</i><label for="survNote">Ghi chú thêm</label><span>không bắt buộc</span></h3>
+    <textarea id="survNote" rows="2" maxlength="200" placeholder="Ví dụ: đang ăn kiêng, thích nhiều rau, không ăn da gà…">${esc(d.note)}</textarea></section></div>
+    <div class="ed-bar"><button class="btn ghost press" data-act="cancelSurvey">Huỷ</button><button class="btn press" data-act="saveSurvey">Lưu khẩu vị</button></div>`;
 }
 function openSurvey(){
   const p=S.prefs||{};
   S.survey={likes:[...(p.likes||[])],avoid:[...(p.avoid||[])],spicy:p.spicy||"",goal:p.goal||"",budget:+p.budget||0,variety:p.variety||"",note:p.note||""};
-  S.tab="me"; render(); $(".survey")?.scrollIntoView({behavior:"smooth",block:"start"});
+  S.tab="me"; render(); window.scrollTo({top:0});
 }
 function survPick(q,v){
   const def=SURVEY.find(x=>x.k===q); if(!def) return;
@@ -696,7 +781,7 @@ async function saveSurvey(){
   const d=S.survey, data={likes:d.likes.slice(0,12),avoid:d.avoid.slice(0,12),spicy:d.spicy,goal:d.goal,budget:d.budget,variety:d.variety,note:d.note.trim().slice(0,200),updatedAt:Date.now(),...autoOf(S.prefs)};
   await setDoc(doc(fs,"prefs",S.uid),data);
   S.prefs=data; S.prefsUid=S.uid; S.survey=null; S.sugg=null;
-  toast("Đã lưu khẩu vị. Qua tab Chọn món xem gợi ý nhé ✨"); render();
+  toast("Đã lưu khẩu vị. Qua tab Chọn món xem gợi ý nhé ✨"); render(); window.scrollTo({top:0});
 }
 
 /* Tự đặt món: admin đăng menu mới → Worker đặt sẵn món hợp khảo sát cho ai bật (không đè đơn đã tự chọn).
@@ -705,21 +790,24 @@ const AUTO_MAX=[0,30000,35000,40000,45000,50000,60000];
 const autoOf = p => ({autoOn:!!p?.autoOn, autoCount:Math.min(3,Math.max(1,+p?.autoCount||1)), autoMax:Math.max(0,Math.round(+p?.autoMax||0))});
 const kLabel = n => n ? `${n/1000}k` : "Không giới hạn";
 function autoSummary(p){ const a=autoOf(p); return `${a.autoCount} món${a.autoMax?` · mỗi món tối đa ${kLabel(a.autoMax)}`:""}`; }
-function autoCard(){
+/* Trợ lý bữa trưa: 2 dòng cài đặt gọn (khẩu vị, tự đặt). Tự đặt là công tắc; bật thì mở tuỳ chọn ngay bên dưới. */
+function assistCard(){
   if(S.prefsUid!==S.uid) return "";
-  if(!S.prefs) return `<section class="remind"><span class="ic">🤖</span><div class="body"><p class="r-title">Tự đặt món khi có menu mới</p>
-    <p class="hint">Làm khảo sát khẩu vị trước, app mới biết chọn món gì cho bạn.</p></div></section>`;
-  const a=autoOf(S.prefs), custom=a.autoMax && !AUTO_MAX.includes(a.autoMax);
-  let h=`<section class="remind auto" id="autoCard"><span class="ic">🤖</span><div class="body"><p class="r-title">Tự đặt món khi có menu mới</p>
-    <p class="hint">${a.autoOn?`Đang bật: ${esc(autoSummary(S.prefs))}. Admin đăng menu là app tự chọn món hợp khẩu vị và đặt giúp bạn, có thông báo báo món. Vẫn đổi hoặc huỷ được trước giờ chốt.`
-      :"Admin đăng menu mới là app tự chọn món hợp khẩu vị và đặt giúp bạn. Không đè lên đơn bạn đã tự chọn."}</p>
-    <div class="row"><button class="btn small ${a.autoOn?"ghost ":""}press" data-act="autoToggle" aria-pressed="${a.autoOn}">${a.autoOn?"Tắt tự đặt":"🤖 Bật tự đặt"}</button></div>`;
+  const p=S.prefs, a=autoOf(p), custom=a.autoMax && !AUTO_MAX.includes(a.autoMax);
+  let h=`<div class="sec"><h2>Trợ lý bữa trưa</h2></div><section class="card srows">`;
+  h+=`<button class="srow press${p?"":" todo"}" data-act="openSurvey"><span class="ic" aria-hidden="true">${p?"😋":"📝"}</span>
+    <span class="tx"><b>Khẩu vị</b><small>${p?esc(prefsSummary(p)+(p.note?` · “${p.note}”`:"")):"Chưa có · trả lời 6 câu (30 giây) để được gợi ý món hợp với bạn"}</small></span>
+    <span class="go" aria-hidden="true">${p?"Sửa ›":"Bắt đầu ›"}</span></button>`;
+  h+=`<div class="srow" id="autoCard"><span class="ic" aria-hidden="true">🤖</span>
+    <span class="tx"><b>Tự đặt khi có menu mới</b><small>${a.autoOn?`Đang bật · ${esc(autoSummary(p))}`:p?"App tự chọn món hợp khẩu vị và đặt giúp bạn":"Cần làm khảo sát khẩu vị trước"}</small></span>
+    <button class="switch press" role="switch" aria-checked="${a.autoOn}" data-act="autoToggle" aria-label="Tự đặt món khi có menu mới"><i></i></button></div>`;
   if(a.autoOn){
-    h+=`<p class="field">Tự chọn mấy món?</p><div class="chips" role="group" aria-label="Số món tự đặt">${[1,2,3].map(n=>`<button class="pick press" data-act="autoSet" data-k="autoCount" data-v="${n}" aria-pressed="${a.autoCount===n}">${n} món</button>`).join("")}</div>
+    h+=`<div class="sopts"><p class="field">Mỗi lần đặt mấy món?</p><div class="seg" role="group" aria-label="Số món tự đặt">${[1,2,3].map(n=>`<button data-act="autoSet" data-k="autoCount" data-v="${n}" aria-pressed="${a.autoCount===n}">${n} món</button>`).join("")}</div>
       <p class="field">Giá mỗi món tối đa</p><div class="chips" role="group" aria-label="Giá mỗi món tối đa">${AUTO_MAX.map(v=>`<button class="pick press" data-act="autoSet" data-k="autoMax" data-v="${v}" aria-pressed="${a.autoMax===v}">${kLabel(v)}</button>`).join("")}</div>
-      <label class="field" for="autoMaxIn">Hoặc nhập giá khác (nghìn đồng)</label><input type="number" id="autoMaxIn" inputmode="numeric" min="0" max="1000" step="1" placeholder="Ví dụ 42" value="${custom?a.autoMax/1000:""}">`;
+      <label class="field" for="autoMaxIn">Hoặc nhập giá khác (nghìn đồng)</label><input type="number" id="autoMaxIn" inputmode="numeric" min="0" max="1000" step="1" placeholder="Ví dụ 42" value="${custom?a.autoMax/1000:""}">
+      <p class="hint sopts-note">Không đè đơn bạn đã tự chọn. Có thông báo báo món, vẫn đổi hoặc huỷ được trước giờ chốt.</p></div>`;
   }
-  return h+`</div></section>`;
+  return h+`</section>`;
 }
 async function autoSave(patch){
   const next={...S.prefs,...autoOf({...S.prefs,...patch})};
@@ -737,7 +825,7 @@ const KW = {
   "Đậu phộng":/ đậu phộng | lạc /, "Nội tạng":/ lòng | gan | dồi | tim | cật | bao tử /,
   "Ăn chay":/ gà | vịt | heo | lợn | sườn | bò | cá | tôm | mực | thịt | chả | giò | trứng /, "cay":/ cay | ớt | sa tế | xả ớt | sả ớt /
 };
-const normName = n => " "+String(n||"").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu,"  ")+" ";
+const normName = n => " "+String(n||"").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu," ")+" ";
 function localPicks(){
   const p=S.prefs||{}, out=[];
   for(const it of S.menu?.items||[]){
@@ -805,7 +893,8 @@ async function meClick(act,b){
   else if(act==="repXlsx"){ await monthXlsx(); }
   else if(act==="openSurvey"){ openSurvey(); }
   else if(act==="survPick"){ survPick(b.dataset.q,b.dataset.v); }
-  else if(act==="cancelSurvey"){ S.survey=null; render(); }
+  else if(act==="cancelSurvey"){ S.survey=null; render(); window.scrollTo({top:0}); }
+  else if(act==="signOut"){ if(confirm(`Đăng xuất khỏi ${S.authUser?.email||"tài khoản"}?`)) await signOut(auth); }
   else if(act==="saveSurvey"){ b.disabled=true; try{ await saveSurvey(); } finally{ b.disabled=false; } }
   else if(act==="askAI"){ askAI(true); render(); }
   else if(act==="autoToggle"){ if(!hasPrefs()) return openSurvey(); b.disabled=true; const on=!S.prefs.autoOn; await autoSave({autoOn:on}); toast(on?`Đã bật tự đặt: ${autoSummary(S.prefs)}`:"Đã tắt tự đặt"); }
@@ -817,7 +906,7 @@ async function meClick(act,b){
     if(!S.cart[id]){ S.cart[id]=1; S.cartDirty=true; } render();
   }
 }
-const ME_ACTS = new Set(["payToggle","payClaim","payClaimAll","goPay","repMonth","repScope","repReload","repXlsx","openSurvey","survPick","cancelSurvey","saveSurvey","askAI","hideSurveyAsk","suggestPick","autoToggle","autoSet","goAuto"]);
+const ME_ACTS = new Set(["signOut","payToggle","payClaim","payClaimAll","goPay","repMonth","repScope","repReload","repXlsx","openSurvey","survPick","cancelSurvey","saveSurvey","askAI","hideSurveyAsk","suggestPick","autoToggle","autoSet","goAuto"]);
 
 /* ---------- summary tab ---------- */
 function aggregate(){
@@ -967,10 +1056,11 @@ function adminHome(){
 /* Công nợ (admin): ai còn chưa trả trong 62 ngày gần nhất */
 function unpaidPeople(){
   const by={};
-  for(const o of S.unpaid||[]){
-    if(!(+o.total>0)) continue;
-    const p=by[o.uid]||(by[o.uid]={uid:o.uid,name:String(o.name||"Đồng nghiệp"),n:0,total:0,claim:0,days:[]});
-    p.n++; p.total+=+o.total; if(o.paidClaim) p.claim++; p.days.push(o.day);
+  wantMenus((S.unpaid||[]).map(o=>o.day));
+  for(const o of priced(S.unpaid||[])){
+    if(!(o.total>0)) continue;
+    const p=by[o.uid]||(by[o.uid]={uid:o.uid,name:String(S.users[o.uid]?.name||o.name||"Đồng nghiệp"),n:0,total:0,claim:0,bad:0,days:[]});
+    p.n++; p.total+=o.total; if(o.paidClaim) p.claim++; if(o.bad) p.bad++; p.days.push(o.day);
   }
   return Object.values(by).sort((a,b)=>b.total-a.total);
 }
@@ -980,14 +1070,16 @@ function debtAdminPanel(){
   let h=`<details class="set" data-debt${S.debtOpen?" open":""}><summary><span class="ic">💰</span><span class="tx"><b>Công nợ</b><small class="${S.unpaidErr?"warn":""}">${esc(sub)}</small></span><span class="go" aria-hidden="true">›</span></summary><div class="set-body">`;
   h+=`<p class="field">Chưa trả (62 ngày gần nhất)</p>`;
   h+=ppl.length?`<ul class="people">${ppl.map(p=>`<li class="person"><span class="av" aria-hidden="true">${esc(p.name.trim().split(/\s+/).pop().charAt(0).toUpperCase())}</span><b>${esc(p.name)}</b><span class="r num"><b>${money(p.total)}</b></span>
-      <small>${p.n} bữa: ${p.days.sort().map(ddmm).join(", ")}${p.claim?` · ${p.claim} bữa báo đã chuyển`:""}</small>
+      <small>${p.n} bữa: ${p.days.sort().map(ddmm).join(", ")}${p.claim?` · ${p.claim} bữa báo đã chuyển`:""}${p.bad?` · <span class="owe">⚠️ ${p.bad} bữa ghi sai giá, đã tính lại theo menu</span>`:""}</small>
       <span class="act"><span class="chip no">Chưa trả</span><button class="btn small press" data-act="settleUser" data-uid="${esc(p.uid)}">Đã nhận đủ</button></span></li>`).join("")}</ul>`
     :`<p class="hint">Mọi người đã trả hết.</p>`;
   return h+`</div></details>`;
 }
 async function settleUser(uid){
-  const list=(S.unpaid||[]).filter(o=>o.uid===uid && +o.total>0); if(!list.length) return;
-  const total=list.reduce((a,o)=>a+(+o.total),0), name=list[0].name||"người này";
+  const mine=(S.unpaid||[]).filter(o=>o.uid===uid);
+  await loadMenus(mine.map(o=>o.day)); // số tiền xác nhận phải theo giá menu, không theo số trong đơn
+  const list=priced(mine).filter(o=>o.total>0); if(!list.length) return;
+  const total=list.reduce((a,o)=>a+o.total,0), name=S.users[uid]?.name||list[0].name||"người này";
   if(!confirm(`Xác nhận đã nhận đủ ${money(total)} của ${name} cho ${list.length} bữa?`)) return;
   const wb=writeBatch(fs); list.forEach(o=>wb.update(doc(fs,o.path),{paid:true})); await wb.commit();
   toast(`Đã xác nhận ${list.length} bữa của ${name}`);
@@ -1272,7 +1364,7 @@ $("#barBtn").addEventListener("click",async()=>{
   }catch(err){ handleErr(err); }
   S.busy=false; updateBar();
 });
-$("#signOut").addEventListener("click",()=>{ if(confirm(`Đăng xuất khỏi ${S.authUser?.email||"tài khoản"}?`)) signOut(auth); });
+$("#signOut").addEventListener("click",()=>{ if(!S.authUser) return; S.tab="me"; S.survey=null; pending=false; render(); window.scrollTo({top:0}); });
 $("#bell").addEventListener("click",()=>onBell().catch(handleErr));
 // "toggle" không nổi bọt nên bắt ở pha capture
 $("#view").addEventListener("toggle",e=>{
@@ -1324,6 +1416,8 @@ async function publishMenu(){
     }
     // Ngày đang nhận đơn: mọi người chuyển sang menu này
     for(const o of moveOrders) b.set(doc(fs,"days",day,"orders",o.uid),{name:String(o.name||"").slice(0,100),uid:o.uid,items:o.items,note:String(o.note||""),total:o.total,at:+o.at||Date.now(),paidClaim:!!o.paidClaim,paid:!!o.paid});
+    // …và xoá đơn ở ngày cũ, không thì mỗi bữa bị tính nợ 2 lần (ngày cũ + ngày mới)
+    if(dayKey()!==day) for(const o of moveOrders) b.delete(doc(fs,"days",dayKey(),"orders",o.uid));
     b.set(doc(fs,"config","current"),{day,at:Date.now()});
     await b.commit();
     if(imgs){ S.images=imgs; S.imagesDay=day; }

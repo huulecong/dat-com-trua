@@ -14,7 +14,7 @@ const RULES = [
   ["Bún / phở / mì", / bún | phở | mì /], ["Món kho đậm đà", / kho | rim /], ["Món xào", / xào /], ["Canh, món thanh đạm", / canh | luộc | hấp /], ["Món chiên giòn", / chiên | giòn | quay /]
 ];
 const AVOID = { "Bò": / bò /, "Heo": / heo | sườn | ba chỉ | xá xíu | chả /, "Hải sản": / tôm | mực | cua /, "Cá": / cá /, "Trứng": / trứng /, "Ăn chay": / gà | heo | sườn | bò | cá | tôm | mực | thịt | chả | trứng /, "Nội tạng": / lòng | gan /, "Đậu phộng": / đậu phộng /, "Hành, ngò": / hành / };
-const nn = s => " " + String(s).toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "  ") + " ";
+const nn = s => " " + String(s).toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu," ") + " ";
 const addDays = (key, n) => { const [y, m, d] = key.split("-").map(Number), t = new Date(Date.UTC(y, m - 1, d + n)); return t.toISOString().slice(0, 10); };
 
 function suggest(uid) {
