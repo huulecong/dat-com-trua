@@ -1,7 +1,7 @@
 // Cấu hình demo + Worker giả lập (chặn fetch tới PUSH_WORKER_URL, trả lời ngay trong trình duyệt).
 // /suggest ở đây chấm điểm theo luật đơn giản để xem giao diện; bản thật do Gemini chọn và viết lý do.
 import { store } from "./store.js";
-import { autoGate, autoLogCheck, autoPlan, autoOrderDoc } from "../../worker/src/auto.js?v=1"; // đúng luật tự đặt của Worker thật
+import { autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc } from "../../worker/src/auto.js?v=2"; // đúng luật tự đặt của Worker thật
 
 export const firebaseConfig = { apiKey: "demo", projectId: "demo" };
 export const ALLOWED_DOMAIN = "";
@@ -51,15 +51,14 @@ function notify() {
   const gate = autoGate(menu, close, Date.now());
   if (gate.skipped) return [200, { ...res, autoSkipped: gate.skipped }];
   const logId = `sent/auto-${day}`, log = store.get(logId);
-  if (log && log.postedAt === gate.mark) return [200, { ...res, autoSkipped: autoLogCheck(log, gate.mark) }];
-  store.set(logId, { postedAt: gate.mark, at: Date.now() });
-  const skip = autoLogCheck(log, gate.mark);
-  if (skip) return [200, { ...res, autoSkipped: skip }];
+  const why = autoLogCheck(log, gate.mark);
+  if (why) return [200, { ...res, autoSkipped: why }];
   const people = store.paths().filter(p => p.startsWith("prefs/")).map(p => ({ uid: p.slice(6), p: store.get(p) }))
     .filter(x => x.p?.autoOn).map(x => ({ ...x, name: store.get(`users/${x.uid}`)?.name }));
   const ordered = new Set(people.filter(x => store.has(`days/${day}/orders/${x.uid}`)).map(x => x.uid));
-  const plan = autoPlan(gate.items, people, ordered), now = Date.now();
+  const plan = autoPlan(gate.items, people, autoSkip(ordered, log)), now = Date.now(); // demo: không xét độ phổ biến món
   for (const o of plan) if (!store.has(`days/${day}/orders/${o.uid}`)) store.set(`days/${day}/orders/${o.uid}`, autoOrderDoc(o, now)); // "chưa tồn tại" như Worker
+  store.set(logId, { postedAt: gate.mark, uids: [...(log?.uids || []), ...plan.map(o => o.uid)], at: now });
   console.info("[demo] tự đặt:", plan.map(o => `${o.name}: ${o.lines.map(i => i.name).join(", ")}`));
   return [200, { ...res, auto: plan.length }];
 }

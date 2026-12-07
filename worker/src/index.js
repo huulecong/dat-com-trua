@@ -5,7 +5,8 @@
  * POST /test    (ai cũng được) Gửi thử về chính các máy của người bấm (sau 5 giây)
  * POST /scan-menu (admin) Ảnh menu của quán → Google Gemini (gói free) đọc ra danh sách món + giá
  * POST /suggest (ai cũng được) Gợi ý món trong menu hôm nay theo khảo sát khẩu vị + lịch sử ăn (Gemini)
- * Cron mỗi 5 phút          15 phút trước giờ chốt tự nhắc người chưa đặt; tự đặt món nếu /notify chưa chạy
+ * Cron mỗi 5 phút          15 phút trước giờ chốt tự nhắc người chưa đặt; admin đăng menu mà /notify không tới được
+ *                          (mạng 4G chặn, tắt app…) thì sau 3 phút cron tự gửi thông báo + tự đặt món thay
  * Tự đặt món: admin đăng menu mới → ai bật "Tự đặt" (prefs.autoOn) được đặt sẵn món hợp khảo sát
  *
  * Bảo mật: mọi yêu cầu phải kèm Firebase ID token (chữ ký Google được kiểm tra tại đây).
@@ -13,10 +14,10 @@
  * Khoá Gemini nằm trong secret GEMINI_API_KEY (chỉ Worker dùng, trình duyệt không thấy).
  */
 
-import { autoGate, autoLogCheck, autoPlan, autoOrderDoc } from "./auto.js"; // luật tự đặt món (dùng chung với test + demo)
+import { autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc, popularity } from "./auto.js"; // luật tự đặt món (dùng chung với test + demo)
 
 const TZ = "Asia/Ho_Chi_Minh";
-const CHUNK = 30; // số máy gửi mỗi lần chạy (chừa chỗ cho các lệnh gọi Firestore + tự đặt món, giới hạn 50 của gói Free)
+const CHUNK = 25; // số máy gửi mỗi lần chạy (chừa chỗ cho các lệnh gọi Firestore + tự đặt món, giới hạn 50 của gói Free)
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -237,29 +238,35 @@ async function notifyMenu(env) {
   const day = await activeDay(env);
   const menu = await fsGet(env, `menus/${day}`);
   if (!menu || !(menu.items || []).length) return { skipped: "Chưa có menu" };
+  const cfg = (await fsGet(env, "config/settings")) || {};
+  // Tự đặt chạy mỗi lần menu được đăng / sửa (postedAt đổi), không phụ thuộc có món mới hay không
+  const auto = await autoOrder(env, day, menu, cfg).catch(e => { console.error("tự đặt lỗi:", e); return { done: {}, skipped: "Lỗi: " + e.message }; });
   const log = (await fsGet(env, `sent/menu-${day}`)) || {};
   const seen = new Set(log.ids || []);
   const added = menu.items.filter(i => i && i.name && !seen.has(i.id));
-  if (!added.length) return { skipped: "Không có món mới so với lần báo trước" };
-  await fsSet(env, `sent/menu-${day}`, { ids: menu.items.map(i => i.id), at: Date.now() }); // ghi trước để không gửi trùng
-  const cfg = (await fsGet(env, "config/settings")) || {};
+  if (added.length) await fsSet(env, `sent/menu-${day}`, { ids: menu.items.map(i => i.id), at: Date.now() }); // ghi trước để không gửi trùng
+  const autoN = Object.keys(auto.done).length;
+  const extra = { auto: autoN, ...(auto.skipped ? { autoSkipped: auto.skipped } : {}) };
+  // Người vừa được tự đặt: nhận thông báo riêng "đã đặt giúp bạn món…"
+  let list = (await allTokens(env)).map(t => auto.done[t.uid] ? { ...t, data: auto.done[t.uid] } : t);
+  if (!added.length) { // không có món mới: chỉ báo cho người vừa được tự đặt
+    list = list.filter(t => auto.done[t.uid]);
+    if (!list.length) return { skipped: "Không có món mới so với lần báo trước", ...extra };
+  }
   const names = added.map(i => i.name);
-  const isFirst = !seen.size;
-  const auto = await autoOrder(env, day, menu, cfg).catch(e => { console.error("tự đặt lỗi:", e); return { done: {} }; });
   const data = {
-    title: isFirst ? `Menu cơm trưa ${dayWord(day)} đã có 🍚` : `Menu ${dayWord(day)} vừa có thêm món mới 🍽️`,
+    title: !seen.size ? `Menu cơm trưa ${dayWord(day)} đã có 🍚` : `Menu ${dayWord(day)} vừa có thêm món mới 🍽️`,
     body: `${names.slice(0, 4).join(", ")}${names.length > 4 ? "…" : ""}. Chọn món trước ${timeLabel(closeAtOf(menu, day, cfg))} nhé!`,
     tag: `menu-${day}`
   };
-  // Người vừa được tự đặt: nhận thông báo riêng "đã đặt giúp bạn món…"
-  const list = (await allTokens(env)).map(t => auto.done[t.uid] ? { ...t, data: auto.done[t.uid] } : t);
-  return { ...(await sendAll(env, list, data)), auto: Object.keys(auto.done).length };
+  return { ...(await sendAll(env, list, data)), ...extra };
 }
 
 /* ---------------- tự đặt món theo khảo sát ----------------
- * Chạy một lần cho mỗi menu (sổ sent/auto-{ngày} ghi postedAt). Chỉ đặt cho người bật prefs.autoOn
- * và CHƯA có đơn ngày đó (ghi kèm điều kiện "chưa tồn tại" nên không bao giờ đè đơn tự chọn).
- * Chọn món bằng chấm điểm theo khảo sát (giống gợi ý nhanh trên app), không tốn lượt Gemini. */
+ * Chạy một lần mỗi lần đăng / sửa menu (sổ sent/auto-{ngày} ghi postedAt + uids đã tự đặt trong ngày).
+ * Chỉ đặt cho người bật prefs.autoOn, CHƯA có đơn ngày đó và chưa được tự đặt hôm đó
+ * (ghi kèm điều kiện "chưa tồn tại" nên không bao giờ đè đơn tự chọn).
+ * Chọn món bằng chấm điểm (auto.js): hợp khảo sát → món cả văn phòng hay đặt → giá sát giá tối đa. Không tốn lượt Gemini. */
 async function fsBatchWrite(env, writes) { // không nguyên tử: mỗi lệnh ghi thành công / thất bại riêng
   if (!writes.length) return [];
   const r = await fetch(`${base(env)}:batchWrite`, {
@@ -276,18 +283,19 @@ async function autoOrder(env, day, menu, cfg) {
   if (gate.skipped) return { done, skipped: gate.skipped };
   const logId = `sent/auto-${day}`;
   const log = await fsGet(env, logId);
-  if (log && log.postedAt === gate.mark) return { done, skipped: autoLogCheck(log, gate.mark) };
-  await fsSet(env, logId, { postedAt: gate.mark, at: Date.now() }); // ghi trước để không đặt trùng
-  const skip = autoLogCheck(log, gate.mark);
-  if (skip) return { done, skipped: skip };
+  const why = autoLogCheck(log, gate.mark);
+  if (why) return { done, skipped: why };
+  const prevUids = Array.isArray(log?.uids) ? log.uids : [];
+  await fsSet(env, logId, { postedAt: gate.mark, uids: prevUids, at: Date.now() }); // ghi trước để không chạy trùng
 
   const prefs = await fsQuery(env, { from: [{ collectionId: "prefs" }], where: { fieldFilter: { field: { fieldPath: "autoOn" }, op: "EQUAL", value: { booleanValue: true } } } });
-  if (!prefs.length) return { done };
+  if (!prefs.length) return { done, skipped: "Chưa ai bật tự đặt" };
   const ordered = new Set((await fsList(env, `days/${day}/orders`, "at")).map(d => d.name.split("/").pop()));
-  const todo = prefs.map(d => ({ uid: d.name.split("/").pop(), p: fields(d.fields) })).filter(x => !ordered.has(x.uid));
-  if (!todo.length) return { done };
-  const users = await fsBatchGet(env, todo.map(x => `users/${x.uid}`));
-  const plan = autoPlan(gate.items, todo.map(x => ({ ...x, name: users[`users/${x.uid}`]?.name })), ordered);
+  const skipSet = autoSkip(ordered, log);
+  const todo = prefs.map(d => ({ uid: d.name.split("/").pop(), p: fields(d.fields) })).filter(x => !skipSet.has(x.uid));
+  if (!todo.length) return { done, skipped: "Ai bật tự đặt cũng đã có đơn" };
+  const [users, pop] = await Promise.all([fsBatchGet(env, todo.map(x => `users/${x.uid}`)), recentPopularity(env, day)]);
+  const plan = autoPlan(gate.items, todo.map(x => ({ ...x, name: users[`users/${x.uid}`]?.name })), skipSet, Math.random, pop);
   const now = Date.now();
   const ok = await fsBatchWrite(env, plan.map(o => ({
     update: { name: docName(env, `days/${day}/orders/${o.uid}`), fields: toF(autoOrderDoc(o, now)) },
@@ -301,15 +309,30 @@ async function autoOrder(env, day, menu, cfg) {
       tag: `menu-${day}`
     };
   });
+  const uids = Object.keys(done);
+  if (uids.length) await fsSet(env, logId, { postedAt: gate.mark, uids: [...prevUids, ...uids], at: Date.now() })
+    .catch(e => console.warn("ghi sổ tự đặt:", e.message));
   return { done };
 }
-// Cron dự phòng: admin đăng menu nhưng /notify không chạy (mất mạng, chưa cấu hình Worker…)
+// Món "ngon" = món cả văn phòng đặt nhiều trong 5 ngày trước (5 lượt đọc danh sách, lỗi thì bỏ qua)
+async function recentPopularity(env, day) {
+  const days = Array.from({ length: 5 }, (_, k) => addDays(day, -(k + 1)));
+  const lists = await Promise.all(days.map(d => fsList(env, `days/${d}/orders`, "items").catch(() => [])));
+  return popularity(lists.flat().map(d => fields(d.fields)));
+}
+/* Cron dự phòng: admin đăng menu nhưng /notify không tới được Worker (mạng 4G/5G chặn *.workers.dev, tắt app ngay…).
+   Sau 3 phút: menu chưa được báo → chạy y như /notify (báo + tự đặt); đã báo nhưng chưa tự đặt → chỉ tự đặt. */
 async function autoOrderCron(env) {
   const day = await activeDay(env);
-  const [menu, log] = await Promise.all([fsGet(env, `menus/${day}`), fsGet(env, `sent/auto-${day}`)]);
-  if (!menu || !(menu.items || []).length || (log && log.postedAt === String(menu.postedAt || ""))) return { skipped: "không có việc" };
-  if (Date.now() - (+menu.postedAt || 0) < 3 * 60_000) return { skipped: "đợi /notify" }; // để /notify gửi thông báo riêng
+  const [menu, log, sent] = await Promise.all([fsGet(env, `menus/${day}`), fsGet(env, `sent/auto-${day}`), fsGet(env, `sent/menu-${day}`)]);
+  if (!menu || !(menu.items || []).length) return { skipped: "không có menu" };
+  const autoDone = log && log.postedAt === String(menu.postedAt || "");
+  const seen = new Set(sent?.ids || []), notified = menu.items.every(i => !i?.name || seen.has(i.id));
+  if (autoDone && notified) return { skipped: "không có việc" };
+  if (Date.now() - (+menu.postedAt || 0) < 3 * 60_000) return { skipped: "đợi /notify" }; // để /notify của admin chạy trước
   const cfg = (await fsGet(env, "config/settings")) || {};
+  if (autoGate(menu, closeAtOf(menu, day, cfg), Date.now()).skipped) return { skipped: "menu đã chốt" };
+  if (!notified) return { notify: await notifyMenu(env) };
   const r = await autoOrder(env, day, menu, cfg);
   const uids = Object.keys(r.done);
   if (uids.length) {
@@ -387,6 +410,8 @@ async function geminiCall(url, body, env) {
   });
   const j = await r.json().catch(() => ({}));
   if (r.status === 429) throw Object.assign(new Error("Hết lượt miễn phí của Gemini hôm nay, thử lại sau"), { status: 429 });
+  if (/location is not supported/i.test(j.error?.message || "")) // Worker chạy ở trạm Cloudflare thuộc vùng Google chặn (vd Hồng Kông)
+    throw Object.assign(new Error("Máy chủ AI đang chạy ở vùng Google chưa hỗ trợ Gemini, thử lại sau hoặc dùng Wi-Fi"), { status: 403 });
   if (!r.ok) throw Object.assign(new Error(`Gemini lỗi ${r.status}: ${j.error?.message || ""}`.slice(0, 300)), { status: r.status });
   return j;
 }

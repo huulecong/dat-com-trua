@@ -25,26 +25,50 @@ export const EXTRA = / thêm | trà | nước ngọt | nước suối | cà phê
 // Đúng 1 dấu cách giữa các chữ: từ khoá nhiều chữ ("đậu phộng", "hải sản") mới khớp được
 export const normName = n => " " + String(n || "").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, " ") + " ";
 
-/* Chọn món cho một người theo khảo sát. Bỏ hẳn: món đắt hơn giá tối đa, món thêm / đồ uống, món dính thứ không ăn được,
-   món cay khi không ăn cay. Còn lại chấm điểm; cùng điểm thì đổi ngẫu nhiên cho đỡ ngán (rnd truyền vào để test cố định). */
-export function autoPick(items, p, rnd = Math.random) {
+/* Đếm món được đặt nhiều gần đây (cả văn phòng) = món "ngon". orders = mảng đơn (mỗi đơn có items[{name, qty}]).
+   Trả { tên đã normName: số suất }. Bỏ món thêm / đồ uống. */
+export function popularity(orders) {
+  const pop = {};
+  for (const o of orders || []) for (const i of Array.isArray(o?.items) ? o.items : []) {
+    const s = normName(i?.name);
+    if (s.trim() && !EXTRA.test(s)) pop[s] = (pop[s] || 0) + Math.max(1, Math.round(+i.qty || 1));
+  }
+  return pop;
+}
+
+/* Chọn món cho một người theo khảo sát.
+   Bỏ hẳn: món 0đ, món đắt hơn giá tối đa (autoMax), món thêm / đồ uống, món dính thứ không ăn được, món cay khi không ăn cay.
+   Còn lại xếp theo tổng điểm, thứ tự ưu tiên:
+     1. Phù hợp (khảo sát): mỗi món thích +2, đúng mục tiêu / độ cay +1  (tối đa ~6)
+     2. Ngon: được cả văn phòng đặt nhiều mấy ngày gần đây, 0..+2 (pop = popularity(); không có dữ liệu thì 0)
+     3. Giá cao, sát "giá quy ước" (autoMax, chưa đặt thì ngân sách khảo sát): 0..+1.5 theo giá / giá quy ước;
+        không đặt giá nào thì so với món đắt nhất menu. Vượt ngân sách khảo sát (khi không có autoMax) thì -3.
+   Cùng điểm thì lệch ngẫu nhiên rất nhỏ cho đỡ ngán (rnd truyền vào để test cố định). */
+export function autoPick(items, p, rnd = Math.random, pop = {}) {
   const count = Math.min(3, Math.max(1, Math.round(+p.autoCount || 1)));
   const max = Math.max(0, Math.round(+p.autoMax || 0));
+  const budget = Math.max(0, Math.round(+p.budget || 0));
   const likes = Array.isArray(p.likes) ? p.likes : [], avoid = Array.isArray(p.avoid) ? p.avoid : [];
-  const scored = [];
+  const ok = [];
   for (const it of items) {
     const s = normName(it.name), price = Math.round(+it.price || 0);
     if (!price || (max && price > max) || EXTRA.test(s)) continue;
     if (avoid.some(a => KW[a]?.test(s))) continue;
     if (p.spicy === "Không ăn cay" && KW.cay.test(s)) continue;
-    let score = 0;
-    for (const l of likes) if (KW[l]?.test(s)) score += 2;
-    if (p.budget && price > p.budget) score -= 3;
-    if (/Healthy|nhẹ/.test(p.goal || "")) { if (/ luộc | hấp | canh | rau | salad | áp chảo /.test(s)) score += 1; if (KW["Món chiên giòn"].test(s)) score -= 1; }
-    if (/đạm/.test(p.goal || "") && / gà | bò | cá | trứng | ức /.test(s)) score += 1;
-    if (p.spicy === "Càng cay càng tốt" && KW.cay.test(s)) score += 1;
-    scored.push({ it, score: score + rnd() * 0.5 });
+    ok.push({ it, s, price });
   }
+  const target = max || budget || Math.max(0, ...ok.map(x => x.price));
+  const topPop = Math.max(0, ...ok.map(x => pop[x.s] || 0));
+  const scored = ok.map(({ it, s, price }) => {
+    let fit = 0;
+    for (const l of likes) if (KW[l]?.test(s)) fit += 2;
+    if (/Healthy|nhẹ/.test(p.goal || "")) { if (/ luộc | hấp | canh | rau | salad | áp chảo /.test(s)) fit += 1; if (KW["Món chiên giòn"].test(s)) fit -= 1; }
+    if (/đạm/.test(p.goal || "") && / gà | bò | cá | trứng | ức /.test(s)) fit += 1;
+    if (p.spicy === "Càng cay càng tốt" && KW.cay.test(s)) fit += 1;
+    const tasty = topPop ? 2 * (pop[s] || 0) / topPop : 0;
+    const cost = price > target ? -3 : target ? 1.5 * price / target : 0; // > target chỉ xảy ra khi vượt ngân sách khảo sát
+    return { it, score: fit + tasty + cost + rnd() * 0.05 };
+  });
   return scored.sort((a, b) => b.score - a.score).slice(0, count).map(x => x.it);
 }
 
@@ -56,20 +80,22 @@ export function autoGate(menu, close, now) {
   if (!items.length) return { skipped: "Chưa có menu" };
   return { items, mark: String(menu.postedAt || "") };
 }
-/* Sổ sent/auto-{ngày}: mỗi menu chỉ tự đặt một lần. Trả lý do bỏ qua, hoặc null = được đặt.
-   Người gọi luôn ghi lại sổ với mark mới SAU khi kiểm tra (kể cả khi bỏ qua) để không đặt trùng. */
+/* Sổ sent/auto-{ngày} = { postedAt, uids }: mỗi lần admin đăng / sửa / đăng lại menu (postedAt đổi) thì chạy tự đặt một lần.
+   Trả lý do bỏ qua, hoặc null = được chạy. uids = người đã được tự đặt trong ngày: không đặt lại cho họ
+   (họ có thể đã cố ý huỷ đơn tự đặt), xem autoSkip. */
 export function autoLogCheck(log, mark) {
   if (log && log.postedAt === mark) return "Đã tự đặt cho menu này";
-  if (log) return "Chỉ tự đặt khi có menu mới"; // admin sửa / thêm món vào menu cùng ngày: không đặt lại
   return null;
 }
-/* Lên danh sách đơn tự đặt. people = [{ uid, p (prefs), name }]; ordered = Set uid đã có đơn ngày đó (không bao giờ đè).
+// Những người KHÔNG tự đặt nữa: đã có đơn ngày đó + đã được tự đặt trước đó trong ngày
+export const autoSkip = (ordered, log) => new Set([...ordered, ...(Array.isArray(log?.uids) ? log.uids : [])]);
+/* Lên danh sách đơn tự đặt. people = [{ uid, p (prefs), name }]; skip = Set uid bỏ qua (autoSkip, không bao giờ đè đơn).
    Người không có món nào hợp thì không đặt. Ghi thật vẫn phải kèm điều kiện "đơn chưa tồn tại" (đề phòng vừa tự đặt xong). */
-export function autoPlan(items, people, ordered, rnd = Math.random) {
+export function autoPlan(items, people, skip, rnd = Math.random, pop = {}) {
   const out = [];
   for (const { uid, p, name } of people) {
-    if (!p?.autoOn || ordered.has(uid)) continue;
-    const pick = autoPick(items, p, rnd);
+    if (!p?.autoOn || skip.has(uid)) continue;
+    const pick = autoPick(items, p, rnd, pop);
     if (!pick.length) continue;
     const lines = pick.map(i => ({ id: i.id, name: clip(i.name, 120), price: Math.round(+i.price || 0), qty: 1 }));
     out.push({ uid, name: clip(name || "Bạn", 100), lines, total: lines.reduce((a, i) => a + i.price, 0) });

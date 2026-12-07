@@ -2,7 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, initializeFirestore, memoryLocalCache, doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch, deleteField, query, where, collectionGroup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, ALLOWED_DOMAIN, APP_CHECK_SITE_KEY, VAPID_KEY, PUSH_WORKER_URL } from "./config.js?v=9";
-import { KW, normName } from "./worker/src/auto.js?v=1";
+import { KW, normName } from "./worker/src/auto.js?v=2";
 
 performance.mark?.("app:start"); // đo tốc độ mở app (DevTools → Performance)
 const TZ = "Asia/Ho_Chi_Minh";
@@ -1436,7 +1436,7 @@ async function publishMenu(){
     await b.commit();
     if(imgs){ S.images=imgs; S.imagesDay=day; }
     S.editing=false; S.imgDraft=null; toast(same?"Đã cập nhật menu":`Đã đăng menu ${dayWord(day)}`);
-    if(PUSH_WORKER_URL) pushApi("/notify").then(j=>toast(sentMsg(j))).catch(e=>{ console.warn("notify:",e); toast("Đã đăng menu, nhưng chưa gửi được thông báo: "+e.message); });
+    if(PUSH_WORKER_URL) pushApi("/notify").then(j=>toast(sentMsg(j))).catch(e=>{ console.warn("notify:",e); toast("Đã đăng menu. Chưa gửi được thông báo ("+e.message+"), vài phút nữa máy chủ sẽ tự gửi + tự đặt món."); });
   }catch(err){ handleErr(err); }
   S.busy=false; render();
 }
@@ -1655,12 +1655,14 @@ async function pushApi(path,body){
   if(!PUSH_WORKER_URL) throw new Error("chưa cấu hình PUSH_WORKER_URL trong config.js");
   if(!auth.currentUser) throw new Error("đang đăng nhập, thử lại sau giây lát");
   const t=await auth.currentUser.getIdToken();
-  const r=await fetch(PUSH_WORKER_URL.replace(/\/+$/,"")+path,{method:"POST",headers:{authorization:"Bearer "+t,...(body?{"content-type":"application/json"}:{})},body:body?JSON.stringify(body):undefined});
+  let r;
+  try{ r=await fetch(PUSH_WORKER_URL.replace(/\/+$/,"")+path,{method:"POST",headers:{authorization:"Bearer "+t,...(body?{"content-type":"application/json"}:{})},body:body?JSON.stringify(body):undefined}); }
+  catch(e){ throw new Error(navigator.onLine===false?"máy đang mất mạng":"không kết nối được máy chủ (mạng 4G/5G có thể đang chặn, thử Wi-Fi)"); } // fetch chỉ ném lỗi khi không tới được Worker
   const j=await r.json().catch(()=>({}));
   if(!r.ok) throw new Error(j.error||("lỗi "+r.status));
   return j;
 }
-const sentMsg = j => (j.skipped ? j.skipped : `🔔 Đã gửi thông báo tới ${j.ok}/${j.total} máy`)+(j.auto?` · 🤖 đã tự đặt cho ${j.auto} người`:"");
+const sentMsg = j => (j.skipped ? j.skipped : `🔔 Đã gửi thông báo tới ${j.ok}/${j.total} máy`)+(j.auto?` · 🤖 đã tự đặt cho ${j.auto} người`:j.autoSkipped?` · 🤖 ${j.autoSkipped}`:"");
 async function saveToken(token){
   await setDoc(doc(fs,"pushTokens",token),{uid:S.uid,ua:navigator.userAgent.slice(0,200),updatedAt:Date.now()});
   lsSet("push:"+S.uid,S.today.key+"|"+token);

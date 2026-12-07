@@ -1,7 +1,7 @@
 // Test luật tự đặt món (worker/src/auto.js). Chạy: cd worker && npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoPick, autoGate, autoLogCheck, autoPlan, autoOrderDoc, normName } from "../src/auto.js";
+import { autoPick, autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc, normName, popularity } from "../src/auto.js";
 
 const fixed = () => 0; // bỏ phần ngẫu nhiên khi cùng điểm để kết quả cố định
 const MENU = [
@@ -96,10 +96,42 @@ test("cổng: chỉ đặt khi menu còn nhận đơn và có món", () => {
   assert.equal(autoGate(m, now + 1, now).mark, "123");
 });
 
-test("sổ đã đặt: mỗi menu một lần, sửa menu cùng ngày không đặt lại", () => {
+test("sổ đã đặt: mỗi lần đăng / sửa menu chạy một lần; người đã được tự đặt trong ngày không bị đặt lại", () => {
   assert.equal(autoLogCheck(null, "123"), null);
   assert.equal(autoLogCheck({ postedAt: "123" }, "123"), "Đã tự đặt cho menu này");
-  assert.equal(autoLogCheck({ postedAt: "100" }, "123"), "Chỉ tự đặt khi có menu mới");
+  assert.equal(autoLogCheck({ postedAt: "100", uids: ["a"] }, "123"), null, "admin đăng lại / sửa menu: chạy lại cho người chưa có đơn");
+  const skip = autoSkip(new Set(["b"]), { postedAt: "100", uids: ["a"] });
+  assert.deepEqual([...skip].sort(), ["a", "b"], "a đã được tự đặt (có thể đã huỷ) → không đặt lại");
+  const people = [{ uid: "a", p: { autoOn: true } }, { uid: "b", p: { autoOn: true } }, { uid: "c", p: { autoOn: true } }];
+  assert.deepEqual(autoPlan(MENU, people, skip, fixed).map(o => o.uid), ["c"]);
+});
+
+test("xếp hạng: hợp khảo sát trước, rồi giá cao sát giá tối đa", () => {
+  // Không thích gì đặc biệt, tối đa 45k: chọn món 45k chứ không phải món 30k
+  const got = autoPick(MENU, { autoCount: 3, autoMax: 45000 }, fixed);
+  assert.ok(got.every(i => i.price === 45000), got.map(i => i.name).join());
+  // Không đặt giá tối đa, không ngân sách: món đắt nhất trước
+  assert.equal(autoPick(MENU, { autoCount: 1 }, fixed)[0].id, "cahoi");
+  // Giá tối đa 40k: gà chiên 40k sát giá hơn gà luộc 35k khi cùng hợp khẩu vị
+  assert.equal(autoPick(MENU, { autoMax: 40000, likes: ["Gà"] }, fixed)[0].id, "chien");
+  // Món thích vẫn thắng món đắt hơn mà không hợp
+  assert.equal(autoPick(MENU, { autoMax: 55000, likes: ["Đậu hũ, rau, món chay"] }, fixed)[0].id, "dauhu");
+  // Có ngân sách khảo sát (không autoMax): ưu tiên sát ngân sách, món vượt ngân sách bị đẩy xuống
+  assert.ok(autoPick(MENU, { autoCount: 3, budget: 45000 }, fixed).every(i => i.price === 45000));
+});
+
+test("món ngon: cùng giá cùng độ hợp thì món văn phòng hay đặt lên trước", () => {
+  const pop = popularity([
+    { items: [{ name: "Mì xào hải sản ", qty: 1 }, { name: "Trà đào", qty: 3 }] },
+    { items: [{ name: "Cơm mực xào sa tế", qty: 1 }] },
+    { items: [{ name: "Cơm mực xào sa tế", qty: 2 }] }
+  ]);
+  assert.equal(pop[normName("Cơm mực xào sa tế")], 3);
+  assert.equal(pop[normName("Trà đào")], undefined, "đồ uống không tính");
+  const p = { autoCount: 1, autoMax: 45000 };
+  assert.equal(autoPick(MENU, p, fixed, pop)[0].id, "muc");
+  // Độ hợp khảo sát vẫn quan trọng hơn món phổ biến
+  assert.equal(autoPick(MENU, { ...p, likes: ["Bò"] }, fixed, pop)[0].id, "bo");
 });
 
 test("lên đơn: bỏ người tắt tự đặt, người đã có đơn, người không có món hợp", () => {

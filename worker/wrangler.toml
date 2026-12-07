@@ -16,9 +16,15 @@ ALLOWED_DOMAIN = ""
 # Model Gemini dùng để quét ảnh menu (gói free của Google AI Studio). Google đổi tên model thì sửa ở đây.
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-# 15 phút trước giờ chốt nhắc người chưa đặt: chạy mỗi 5 phút, 7h–13h giờ VN (= 0h–6h UTC), T2–T6
+# Chạy Worker cố định gần Singapore. Mặc định Worker chạy ở trạm Cloudflare gần người dùng nhất; mạng 4G/5G ở VN
+# hay đi qua trạm Hồng Kông, nơi Google không cho dùng Gemini API → lỗi "User location is not supported".
+[placement]
+region = "gcp:asia-southeast1"
+
+# Chạy mỗi 5 phút, cả ngày (gói Free không tính phí cron): 15 phút trước giờ chốt nhắc người chưa đặt;
+# admin đăng menu (kể cả buổi tối cho ngày mai) mà /notify không tới được Worker thì cron gửi thông báo + tự đặt thay
 [triggers]
-crons = ["*/5 0-6 * * 1-5"]
+crons = ["*/5 * * * *"]
 
 # Khoá bí mật (KHÔNG ghi vào file này):  npx wrangler secret put FIREBASE_SA  < file-service-account.json
 # Quét menu từ ảnh (Gemini, miễn phí):    npx wrangler secret put GEMINI_API_KEY   (tạo key tại aistudio.google.com)
