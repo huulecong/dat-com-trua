@@ -314,9 +314,9 @@ async function autoOrder(env, day, menu, cfg) {
     .catch(e => console.warn("ghi sổ tự đặt:", e.message));
   return { done };
 }
-// Món "ngon" = món cả văn phòng đặt nhiều trong 5 ngày trước (5 lượt đọc danh sách, lỗi thì bỏ qua)
+// Món "ngon" = món cả văn phòng tự chọn nhiều: hôm nay + 4 ngày trước (5 lượt đọc danh sách, lỗi thì bỏ qua)
 async function recentPopularity(env, day) {
-  const days = Array.from({ length: 5 }, (_, k) => addDays(day, -(k + 1)));
+  const days = Array.from({ length: 5 }, (_, k) => addDays(day, -k));
   const lists = await Promise.all(days.map(d => fsList(env, `days/${d}/orders`, "items").catch(() => [])));
   return popularity(lists.flat().map(d => fields(d.fields)));
 }

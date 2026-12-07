@@ -153,3 +153,18 @@ test("lên đơn: bỏ người tắt tự đặt, người đã có đơn, ngư
   assert.deepEqual(Object.keys(doc).sort(), ["at", "auto", "items", "name", "note", "paid", "paidClaim", "total", "uid"]);
   assert.equal(doc.auto, true); assert.equal(doc.paid, false); assert.equal(doc.uid, "a");
 });
+
+test("món phụ nhiều từ khoá không lấn món chính (lỗi Trứng chiên thịt bằm 20k)", () => {
+  const menu = [
+    { id: "trung", name: "Trứng chiên thịt bằm", price: 20000 },
+    { id: "ga", name: "Gà ta xào lá chúc", price: 45000 },
+    { id: "dauhu", name: "Đậu hủ muối sả chiên", price: 35000 },
+    { id: "cuon", name: "Thịt cuộn lá lốt nướng", price: 40000 },
+    { id: "ca", name: "Cá rô đồng kho tộ", price: 45000 },
+    { id: "cuon3", name: "Thịt cuộn lá lốt (3 cái)", price: 10000 }
+  ];
+  const p = { autoCount: 1, likes: ["Bò", "Heo / sườn", "Gà", "Món chiên giòn"], avoid: ["Hải sản"], spicy: "Cay nhẹ", goal: "Ăn no, đủ năng lượng" };
+  assert.equal(autoPick(menu, p, fixed)[0].id, "ga");
+  assert.deepEqual(autoPick(menu.filter(i => i.id === "cuon"), { avoid: ["Heo"] }), [], "thịt cuộn = heo");
+  assert.equal(autoPick([{ id: "x", name: "Cơm thịt bò xào", price: 40000 }], { avoid: ["Heo"] }).length, 1, "thịt bò không phải heo");
+});
