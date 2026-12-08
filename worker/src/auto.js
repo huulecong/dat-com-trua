@@ -43,7 +43,7 @@ export function popularity(orders) {
         như "trứng chiên thịt bằm" không lấn món chính), đúng mục tiêu / độ cay +1
      2. Ngon: được cả văn phòng tự chọn nhiều (gần đây + hôm nay), 0..+2 (pop = popularity(); không có dữ liệu thì 0)
      3. Giá cao, sát "giá quy ước" (autoMax, chưa đặt thì ngân sách khảo sát, không có thì món đắt nhất menu):
-        0..+3 theo giá / giá quy ước. Món rẻ hơn nửa món đắt nhất menu coi là món phụ (trứng thêm, chả 3 cái…): -2.
+        0..+3 theo giá / giá quy ước. Món rẻ bằng hoặc hơn nửa món đắt nhất menu coi là món phụ (trứng thêm, chả 3 cái…): -2.
         Vượt ngân sách khảo sát (khi không có autoMax) thì -3.
    Cùng điểm thì lệch ngẫu nhiên rất nhỏ cho đỡ ngán (rnd truyền vào để test cố định). */
 export function autoPick(items, p, rnd = Math.random, pop = {}) {
@@ -76,7 +76,7 @@ export function autoScore(items, p, rnd = Math.random, pop = {}) {
     if (/no|năng lượng/.test(p.goal || "") && / cơm | bún | phở | mì | miến | hủ tiếu | xôi | gà | bò | sườn | thịt | cá /.test(s)) fit += 1;
     const tasty = topPop ? 2 * (pop[s] || 0) / topPop : 0;
     const cost = (price > target ? -3 : target ? 3 * price / target : 0) // > target chỉ xảy ra khi vượt ngân sách khảo sát
-      - (price * 2 < top ? 2 : 0); // món phụ
+      - (price * 2 <= top ? 2 : 0); // món phụ (20k khi món đắt nhất 40k cũng là món phụ)
     return { it, fit, tasty, cost, score: fit + tasty + cost + rnd() * 0.05 };
   });
 }

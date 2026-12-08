@@ -168,3 +168,26 @@ test("món phụ nhiều từ khoá không lấn món chính (lỗi Trứng chi�
   assert.deepEqual(autoPick(menu.filter(i => i.id === "cuon"), { avoid: ["Heo"] }), [], "thịt cuộn = heo");
   assert.equal(autoPick([{ id: "x", name: "Cơm thịt bò xào", price: 40000 }], { avoid: ["Heo"] }).length, 1, "thịt bò không phải heo");
 });
+
+test("menu thật 09/12: không tự đặt Trứng chiên thịt bằm 20k (bằng đúng nửa món đắt nhất)", () => {
+  const menu = [
+    { id: "dauhu", name: "Đậu hũ nhồi thịt sốt cà", price: 40000 },
+    { id: "madui", name: "Má đùi nướng sốt mắm nhĩ", price: 40000 },
+    { id: "nam", name: "Nấm đùi gà xào cari sả ớt", price: 35000 },
+    { id: "trung", name: "Trứng chiên thịt bằm", price: 20000 },
+    { id: "sua", name: "Sữa chua uống", price: 15000 }
+  ];
+  const nam = { likes: ["Bò", "Heo / sườn", "Gà", "Món chiên giòn"], avoid: ["Hải sản"], spicy: "Cay nhẹ", goal: "Ăn no, đủ năng lượng" };
+  const tusie = { likes: ["Gà", "Bò", "Tôm, mực, hải sản", "Trứng", "Heo / sườn", "Bún / phở / mì"], avoid: ["Cá", "Nội tạng", "Hành, ngò"], spicy: "Cay nhẹ", goal: "Ăn nhẹ, giữ dáng", budget: 60000 };
+  for (const p of [nam, tusie]) for (const r of [() => 0, () => 0.999]) {
+    const ids = autoPick(menu, { ...p, autoCount: 2 }, r).map(i => i.id);
+    assert.equal(ids[0], "dauhu");
+    assert.ok(!ids.includes("trung"), "món phụ không lọt vào 2 món đầu");
+  }
+});
+
+test("điểm ngon không tính đơn tự đặt (đơn phải mang cờ auto)", () => {
+  const pop = popularity([{ auto: true, items: [{ name: "Trứng chiên thịt bằm", qty: 1 }] }, { items: [{ name: "Cơm gà", qty: 1 }] }]);
+  assert.equal(pop[normName("Trứng chiên thịt bằm")], undefined);
+  assert.equal(pop[normName("Cơm gà")], 1);
+});

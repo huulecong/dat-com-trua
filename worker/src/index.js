@@ -126,7 +126,7 @@ async function fsList(env, path, mask) {
   do {
     const u = new URL(`${base(env)}/${path}`);
     u.searchParams.set("pageSize", "300");
-    if (mask) u.searchParams.append("mask.fieldPaths", mask);
+    for (const m of [].concat(mask || [])) u.searchParams.append("mask.fieldPaths", m);
     if (pageToken) u.searchParams.set("pageToken", pageToken);
     const r = await fetch(u, { headers: await auth(env) });
     if (!r.ok) throw new Error(`Đọc danh sách ${path} lỗi ${r.status}`);
@@ -317,7 +317,7 @@ async function autoOrder(env, day, menu, cfg) {
 // Món "ngon" = món cả văn phòng tự chọn nhiều: hôm nay + 4 ngày trước (5 lượt đọc danh sách, lỗi thì bỏ qua)
 async function recentPopularity(env, day) {
   const days = Array.from({ length: 5 }, (_, k) => addDays(day, -k));
-  const lists = await Promise.all(days.map(d => fsList(env, `days/${d}/orders`, "items").catch(() => [])));
+  const lists = await Promise.all(days.map(d => fsList(env, `days/${d}/orders`, ["items", "auto"]).catch(() => [])));
   return popularity(lists.flat().map(d => fields(d.fields)));
 }
 /* Cron dự phòng: admin đăng menu nhưng /notify không tới được Worker (mạng 4G/5G chặn *.workers.dev, tắt app ngay…).
