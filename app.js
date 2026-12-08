@@ -416,7 +416,7 @@ function ticketView(d){
     ${claim||cancel?`<div class="t-foot">${claim}${cancel}</div>`:""}
   </section>`;
 }
-/* Công nợ: các bữa chưa trả (mọi ngày), trả gộp một lần bằng nội dung "CONGNO <mã>" */
+/* Công nợ: các bữa chưa trả (mọi ngày), trả gộp một lần (nội dung CK ghi các ngày, xem debtInfo) */
 /* Giá thật của một bữa = số lượng × giá trong menu của chính ngày đó. KHÔNG tin "total" / "price" lưu trong đơn:
    người dùng tự ghi đơn nên có thể sửa thành 0đ.
    Tiết kiệm lượt đọc (gói free): giá menu của ngày đã chốt không bao giờ đổi nữa nên giữ luôn trên máy (chỉ id + tên + giá,
@@ -473,7 +473,8 @@ function myDebt(){
 }
 // Tab Chọn món chỉ nhắc ngắn; trả từng bữa / trả gộp nằm ở tab Cá nhân → Từng bữa
 function debtHint(){
-  const other=myDebt().list.filter(o=>o.day!==dayKey()); if(!other.length) return "";
+  // Bữa đã báo chuyển (chờ admin xác nhận) không tính là còn nợ ở lời nhắc này
+  const other=myDebt().list.filter(o=>o.day!==dayKey() && !o.paidClaim); if(!other.length) return "";
   return `<button class="note lock debt-hint press" data-act="goPay"><span aria-hidden="true">💸</span><span>Bạn còn ${other.length} bữa chưa trả (${money(other.reduce((a,o)=>a+(+o.total),0))}) <u>Xem & trả</u></span></button>`;
 }
 function cartTotals(){ let n=0,t=0; for(const it of (S.menu?.items||[])){ const q=S.cart[it.id]||0; n+=q; t+=q*it.price; } return {n,t}; }
@@ -650,9 +651,10 @@ function monthNav(cls){
 }
 // Đầu trang: ai đang đăng nhập + trạng thái quan trọng nhất dạng chip (nợ, tự đặt). Đăng xuất nằm ở đây, không ở avatar.
 function profileHead(){
-  const d=S.debt?myDebt():null, a=hasPrefs()?autoOf(S.prefs):null;
+  const d=S.debt?myDebt():null, a=hasPrefs()?autoOf(S.prefs):null, owe=d?d.list.filter(o=>!o.paidClaim):[];
   const chips=[
-    d ? (d.list.length?`<button class="chip no press" data-act="goPay">💸 Còn nợ ${money(d.total)}</button>`:`<span class="chip">✓ Đã trả hết</span>`) : "",
+    d ? (owe.length?`<button class="chip no press" data-act="goPay">💸 Còn nợ ${money(owe.reduce((x,o)=>x+o.total,0))}</button>`
+      :d.list.length?`<button class="chip wait press" data-act="goPay">🕓 Chờ xác nhận ${money(d.total)}</button>`:`<span class="chip">✓ Đã trả hết</span>`) : "",
     a?.autoOn ? `<button class="chip info press" data-act="goAuto">🤖 Tự đặt đang bật</button>` : "",
     S.isAdmin ? `<span class="chip wait">Admin</span>` : ""
   ].filter(Boolean).join("");
