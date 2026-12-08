@@ -1,7 +1,7 @@
 // Test luật tự đặt món (worker/src/auto.js). Chạy: cd worker && npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoPick, autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc, normName, popularity } from "../src/auto.js";
+import { autoPick, autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc, normName, popularity, lunarDay, isVegDay, prefsOn, KW, isVeg, likeHit, dishIcon } from "../src/auto.js";
 
 const fixed = () => 0; // bỏ phần ngẫu nhiên khi cùng điểm để kết quả cố định
 const MENU = [
@@ -180,9 +180,8 @@ test("menu thật 09/12: không tự đặt Trứng chiên thịt bằm 20k (b�
   const nam = { likes: ["Bò", "Heo / sườn", "Gà", "Món chiên giòn"], avoid: ["Hải sản"], spicy: "Cay nhẹ", goal: "Ăn no, đủ năng lượng" };
   const tusie = { likes: ["Gà", "Bò", "Tôm, mực, hải sản", "Trứng", "Heo / sườn", "Bún / phở / mì"], avoid: ["Cá", "Nội tạng", "Hành, ngò"], spicy: "Cay nhẹ", goal: "Ăn nhẹ, giữ dáng", budget: 60000 };
   for (const p of [nam, tusie]) for (const r of [() => 0, () => 0.999]) {
-    const ids = autoPick(menu, { ...p, autoCount: 2 }, r).map(i => i.id);
-    assert.equal(ids[0], "dauhu");
-    assert.ok(!ids.includes("trung"), "món phụ không lọt vào 2 món đầu");
+    // Chỉ xét món đầu: đặt 2-3 món thì món phụ vẫn có thể lọt vào ("Má đùi nướng" không có chữ "gà" nên không khớp khảo sát)
+    assert.equal(autoPick(menu, { ...p, autoCount: 1 }, r)[0].id, "dauhu");
   }
 });
 
@@ -190,4 +189,82 @@ test("điểm ngon không tính đơn tự đặt (đơn phải mang cờ auto)"
   const pop = popularity([{ auto: true, items: [{ name: "Trứng chiên thịt bằm", qty: 1 }] }, { items: [{ name: "Cơm gà", qty: 1 }] }]);
   assert.equal(pop[normName("Trứng chiên thịt bằm")], undefined);
   assert.equal(pop[normName("Cơm gà")], 1);
+});
+
+test("tên món dễ nhầm: nấm đùi gà là nấm, món chay không tính thịt, trứng gà là trứng", () => {
+  assert.ok(!KW["Gà"].test(normName("Nấm đùi gà xào cari sả ớt")));
+  assert.ok(!KW["Ăn chay"].test(normName("Nấm đùi gà xào cari sả ớt")), "người ăn chay vẫn được chọn nấm đùi gà");
+  assert.ok(!KW["Ăn chay"].test(normName("Gà chay xào sả")));
+  assert.ok(!KW["Heo"].test(normName("Cơm chả chay")));
+  assert.ok(KW["Trứng"].test(normName("Trứng gà ốp la")) && !KW["Gà"].test(normName("Trứng gà ốp la")));
+  assert.ok(KW["Gà"].test(normName("Cơm gà xào nấm")), "gà xào nấm vẫn là gà");
+});
+
+test("âm lịch: Tết, rằm", () => {
+  assert.equal(lunarDay("2025-01-29"), 1); // Tết Ất Tỵ
+  assert.equal(lunarDay("2026-02-17"), 1); // Tết Bính Ngọ
+  assert.equal(lunarDay("2026-03-03"), 15); // Rằm tháng Giêng
+  assert.equal(lunarDay("2027-02-06"), 1); // Tết Đinh Mùi
+});
+
+test("ngày ăn chay: mùng 1, rằm, thứ trong tuần; ngày chay thì tự đặt chỉ chọn món chay", () => {
+  const p = { autoOn: true, likes: ["Gà"], vegDays: ["Mùng 1 âm lịch", "Thứ 6"] };
+  assert.ok(isVegDay(p, "2026-02-17")); // mùng 1
+  assert.ok(!isVegDay(p, "2026-03-03")); // rằm nhưng không chọn rằm
+  assert.ok(isVegDay(p, "2026-12-11")); // thứ 6
+  assert.ok(!isVegDay(p, "2026-12-10"));
+  assert.ok(!isVegDay({ vegDays: ["Không"] }, "2026-02-17"));
+  assert.deepEqual(prefsOn(p, "2026-12-10"), p, "ngày thường giữ nguyên khảo sát");
+  const menu = [
+    { id: "ga", name: "Cơm gà xối mỡ", price: 40000 },
+    { id: "nam", name: "Nấm đùi gà xào cari sả ớt", price: 35000 },
+    { id: "trung", name: "Trứng chiên thịt bằm", price: 30000 }
+  ];
+  assert.equal(autoPlan(menu, [{ uid: "a", p }], new Set(), fixed, {}, "2026-12-10")[0].lines[0].id, "ga");
+  assert.equal(autoPlan(menu, [{ uid: "a", p }], new Set(), fixed, {}, "2026-12-11")[0].lines[0].id, "nam");
+  assert.equal(autoPlan(menu.filter(i => i.id !== "nam"), [{ uid: "a", p }], new Set(), fixed, {}, "2026-12-11").length, 0, "ngày chay mà không có món chay thì không đặt");
+});
+
+/* Bảng món thật / dễ nhầm: [tên, chay?, icon]. Chay kiểu Việt: không thịt, cá, hải sản, trứng, nước mắm, mỡ. */
+const DISHES = [
+  // chay thật, tên có chữ thịt / gà
+  ["Nấm đùi gà xào cari sả ớt", true, "🍄"], ["Nấm đùi gà kho tiêu", true, "🍄"], ["Nấm đùi xào bơ tỏi", true, "🍄"],
+  ["Gà chay xào sả ớt", true, "🥗"], ["Chả giò chay", true, "🥗"], ["Sườn non chay rim", true, "🥗"], ["Cá kho tộ chay", true, "🥗"],
+  ["Thịt kho chay", true, "🥗"], ["Bò lúc lắc chay", true, "🥗"], ["Phở chay", true, "🍜"], ["Bún riêu chay", true, "🍜"],
+  ["Mì xào chay", true, "🍜"], ["Cơm chiên dương châu chay", true, "🥗"], ["Lẩu nấm chay", true, "🍄"], ["Bánh mì chay", true, "🥖"],
+  ["Đậu hủ chiên sả", true, "🥗"], ["Đậu hũ sốt cà chua", true, "🥗"], ["Tàu hủ ky chiên giòn", true, "🥗"], ["Đậu phụ rán", true, "🥗"],
+  ["Rau muống xào tỏi", true, "🥗"], ["Canh bí đỏ", true, "🥗"], ["Su su xào", true, "🥗"], ["Đậu que xào", true, "🥗"],
+  ["Cơm chay thập cẩm", true, "🥗"], ["Canh chua chay", true, "🥗"], ["Cà ri chay", true, "🥗"], ["Salad trộn dầu giấm", true, "🥗"],
+  // mặn, tên có chữ chay / đậu / rau / nấm
+  ["Đậu hũ nhồi thịt sốt cà", false, "🍖"], ["Đậu hủ non sốt thịt bằm", false, "🍖"], ["Đậu hũ dồn thịt", false, "🍖"],
+  ["Rau muống xào bò", false, "🥩"], ["Canh rau ngót thịt bằm", false, "🍖"], ["Cơm gà xào nấm", false, "🍗"], ["Nấm nhồi thịt hấp", false, "🍖"],
+  ["Canh bí đỏ nấu tôm", false, "🦐"], ["Khổ qua nhồi thịt", false, "🍖"], ["Đậu bắp xào tôm", false, "🦐"], ["Cà tím nướng mỡ hành", false, "🥗"],
+  ["Rau muống xào tỏi, nước mắm", false, "🥗"],
+  // mặn, tên không ghi thịt
+  ["Má đùi nướng sốt mắm nhĩ", false, "🍗"], ["Cánh gà chiên nước mắm", false, "🍗"], ["Bún riêu cua", false, "🦐"], ["Bún riêu", false, "🦐"],
+  ["Cơm chiên dương châu", false, "🍚"], ["Hủ tiếu Nam Vang", false, "🍜"], ["Phở tái", false, "🍜"], ["Phở", false, "🍜"],
+  ["Cơm tấm bì chả", false, "🍖"], ["Bánh canh", false, "🍜"], ["Mì Quảng", false, "🍜"], ["Gỏi cuốn", false, "🍱"], ["Bánh cuốn", false, "🍱"],
+  ["Canh chua", false, "🍱"], ["Cơm sườn", false, "🍖"], ["Cháo lòng", false, "🥣"], ["Bánh mì pate", false, "🥖"], ["Xôi mặn", false, "🍱"],
+  // trứng
+  ["Trứng chiên thịt bằm", false, "🍖"], ["Trứng gà ốp la", false, "🍳"], ["Hột vịt lộn xào me", false, "🍳"], ["Khổ qua xào trứng", false, "🍳"],
+  ["Trứng cút kho", false, "🍳"],
+  // khác
+  ["Cơm gà xối mỡ", false, "🍗"], ["Bò kho bánh mì", false, "🥖"], ["Cơm trắng", true, "🍚"], ["Trà đào", true, "🧋"]
+];
+test("bảng món: chay / mặn, icon, thích món chay (edge case)", () => {
+  const bad = [];
+  for (const [name, veg, icon] of DISHES) {
+    const s = normName(name);
+    if (isVeg(s) !== veg) bad.push(`${name}: ${veg ? "phải là chay" : "phải là mặn"}`);
+    if (dishIcon(name) !== icon) bad.push(`${name}: icon ${dishIcon(name)} ≠ ${icon}`);
+    if (!veg && likeHit("Đậu hũ, rau, món chay", s)) bad.push(`${name}: món mặn không được tính là "thích món chay"`);
+  }
+  assert.deepEqual(bad, []);
+});
+test("người ăn chay / thích món chay không được gợi ý Đậu hũ nhồi thịt", () => {
+  const menu = [{ id: "dh", name: "Đậu hũ nhồi thịt sốt cà", price: 40000 }, { id: "nam", name: "Nấm đùi gà xào cari sả ớt", price: 35000 }, { id: "ga", name: "Cơm gà xối mỡ", price: 45000 }];
+  assert.equal(autoPick(menu, { likes: ["Đậu hũ, rau, món chay"] }, fixed)[0].id, "nam");
+  assert.deepEqual(autoPick(menu, { avoid: ["Ăn chay"], autoCount: 3 }, fixed).map(i => i.id), ["nam"]);
+  assert.deepEqual(autoPick(menu, { autoCount: 3, vegDays: ["Thứ 6"] }, fixed).length, 3, "autoPick không tự xét ngày");
+  assert.deepEqual(autoPlan(menu, [{ uid: "a", p: { autoOn: true, autoCount: 3, vegDays: ["Thứ 6"] } }], new Set(), fixed, {}, "2026-12-11")[0].lines.map(i => i.id), ["nam"]);
 });

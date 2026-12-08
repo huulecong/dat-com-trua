@@ -2,7 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, initializeFirestore, memoryLocalCache, doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch, deleteField, query, where, collectionGroup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, ALLOWED_DOMAIN, APP_CHECK_SITE_KEY, VAPID_KEY, PUSH_WORKER_URL } from "./config.js?v=9";
-import { KW, normName } from "./worker/src/auto.js?v=2";
+import { KW, normName, VEG_DAYS, prefsOn, likeHit, avoidHit, dishIcon } from "./worker/src/auto.js?v=4";
 
 performance.mark?.("app:start"); // đo tốc độ mở app (DevTools → Performance)
 const TZ = "Asia/Ho_Chi_Minh";
@@ -301,9 +301,8 @@ function signInView(){
   </section>`;
 }
 /* Emoji minh hoạ theo tên món */
-const DISH=[[/ gà | vịt /,"🍗"],[/ sườn | heo | thịt | ba chỉ | xá xíu | chả | giò /,"🍖"],[/ bò /,"🥩"],[/ cá /,"🐟"],[/ tôm | mực | hải sản | cua | nghêu /,"🦐"],[/ bún | phở | mì | miến | hủ tiếu | nui | bánh canh | cháo /,"🍜"],[/ chay | rau | salad | đậu | nấm /,"🥗"],[/ trứng /,"🍳"],[/ bánh mì /,"🥖"],[/ trà | nước | cà phê | sinh tố | chè | sữa /,"🧋"],[/ cơm /,"🍚"]];
-const dishEmoji = name => { const s=" "+String(name||"").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu," ")+" "; for(const [re,e] of DISH) if(re.test(s)) return e; return "🍱"; };
-const thumb = (name,i) => `<span class="thumb t${i%6}" aria-hidden="true">${dishEmoji(name)}</span>`;
+// Icon theo tên món: worker/src/auto.js (dishIcon) để test được cùng luật món chay / món mặn
+const thumb = (name,i) => `<span class="thumb t${i%6}" aria-hidden="true">${dishIcon(name)}</span>`;
 
 /* ---------- order tab ---------- */
 function orderView(){
@@ -795,7 +794,9 @@ const SURVEY = [
   {k:"spicy",q:"Ăn cay thế nào?",o:["Không ăn cay","Cay nhẹ","Càng cay càng tốt"]},
   {k:"goal",q:"Bữa trưa bạn muốn…",o:["Ăn no, đủ năng lượng","Ăn nhẹ, giữ dáng","Healthy, ít dầu mỡ","Nhiều đạm (tập gym)","Ngon là được"]},
   {k:"budget",q:"Ngân sách mỗi bữa?",o:[["Không giới hạn",0],["Tới 35k",35000],["Tới 45k",45000],["Tới 60k",60000]]},
-  {k:"variety",q:"Thích ăn quen hay thử mới?",o:["Thích món quen","Lúc quen lúc lạ","Thích thử món mới"]}
+  {k:"variety",q:"Thích ăn quen hay thử mới?",o:["Thích món quen","Lúc quen lúc lạ","Thích thử món mới"]},
+  // Ngày chay: tự đặt + gợi ý chỉ chọn món chay hôm đó (worker/src/auto.js isVegDay). "Không" chọn riêng, không đi cùng ngày khác
+  {k:"vegDays",multi:true,q:"Bạn có ăn chay ngày nào không?",o:VEG_DAYS}
 ];
 const optVal = o => Array.isArray(o)?o[1]:o, optLabel = o => Array.isArray(o)?o[0]:o;
 function ensurePrefs(){
@@ -807,7 +808,8 @@ function ensurePrefs(){
 const hasPrefs = () => S.prefsUid===S.uid && !!S.prefs;
 function prefsSummary(p){
   const b=SURVEY.find(x=>x.k==="budget").o.find(o=>o[1]===p.budget);
-  return [p.likes?.length?`Thích ${p.likes.join(", ").toLowerCase()}`:"", p.avoid?.length?`không ăn ${p.avoid.join(", ").toLowerCase()}`:"", p.spicy, p.goal, b&&p.budget?b[0].toLowerCase():""].filter(Boolean).join(" · ");
+  const veg=(p.vegDays||[]).filter(v=>v!=="Không");
+  return [p.likes?.length?`Thích ${p.likes.join(", ").toLowerCase()}`:"", p.avoid?.length?`không ăn ${p.avoid.join(", ").toLowerCase()}`:"", veg.length?`ăn chay ${veg.join(", ").toLowerCase()}`:"", p.spicy, p.goal, b&&p.budget?b[0].toLowerCase():""].filter(Boolean).join(" · ");
 }
 // Khảo sát: màn riêng (nút quay lại + thanh Lưu dính dưới), mỗi câu một thẻ đánh số
 const answered = (q,d) => q.multi ? d[q.k].length>0 : q.k==="budget" ? true : !!d[q.k];
@@ -829,19 +831,20 @@ function surveyView(){
 }
 function openSurvey(){
   const p=S.prefs||{};
-  S.survey={likes:[...(p.likes||[])],avoid:[...(p.avoid||[])],spicy:p.spicy||"",goal:p.goal||"",budget:+p.budget||0,variety:p.variety||"",note:p.note||""};
+  S.survey={likes:[...(p.likes||[])],avoid:[...(p.avoid||[])],vegDays:[...(p.vegDays||[])],spicy:p.spicy||"",goal:p.goal||"",budget:+p.budget||0,variety:p.variety||"",note:p.note||""};
   S.tab="me"; render(); window.scrollTo({top:0});
 }
 function survPick(q,v){
   const def=SURVEY.find(x=>x.k===q); if(!def) return;
   const d=S.survey;
-  if(def.multi){ d[q]=d[q].includes(v)?d[q].filter(x=>x!==v):[...d[q],v]; }
+  if(def.multi){ d[q]=d[q].includes(v)?d[q].filter(x=>x!==v):[...d[q],v];
+    if(q==="vegDays") d[q]=v==="Không"&&d[q].includes("Không")?["Không"]:d[q].filter(x=>x!=="Không"); } // "Không" loại trừ các ngày khác
   else if(q==="budget") d[q]=+v||0;
   else d[q]=d[q]===v?"":v;
   render();
 }
 async function saveSurvey(){
-  const d=S.survey, data={likes:d.likes.slice(0,12),avoid:d.avoid.slice(0,12),spicy:d.spicy,goal:d.goal,budget:d.budget,variety:d.variety,note:d.note.trim().slice(0,200),updatedAt:Date.now(),...autoOf(S.prefs)};
+  const d=S.survey, data={likes:d.likes.slice(0,12),avoid:d.avoid.slice(0,12),vegDays:d.vegDays.slice(0,12),spicy:d.spicy,goal:d.goal,budget:d.budget,variety:d.variety,note:d.note.trim().slice(0,200),updatedAt:Date.now(),...autoOf(S.prefs)};
   await setDoc(doc(fs,"prefs",S.uid),data);
   S.prefs=data; S.prefsUid=S.uid; S.survey=null; S.sugg=null;
   toast("Đã lưu khẩu vị. Qua tab Chọn món xem gợi ý nhé ✨"); render(); window.scrollTo({top:0});
@@ -859,7 +862,7 @@ function assistCard(){
   const p=S.prefs, a=autoOf(p), custom=a.autoMax && !AUTO_MAX.includes(a.autoMax);
   let h=`<div class="sec"><h2>Trợ lý bữa trưa</h2></div><section class="card srows">`;
   h+=`<button class="srow press${p?"":" todo"}" data-act="openSurvey"><span class="ic" aria-hidden="true">${p?"😋":"📝"}</span>
-    <span class="tx"><b>Khẩu vị</b><small>${p?esc(prefsSummary(p)+(p.note?` · “${p.note}”`:"")):"Chưa có · trả lời 6 câu (30 giây) để được gợi ý món hợp với bạn"}</small></span>
+    <span class="tx"><b>Khẩu vị</b><small>${p?esc(prefsSummary(p)+(p.note?` · “${p.note}”`:"")):"Chưa có · trả lời 7 câu (30 giây) để được gợi ý món hợp với bạn"}</small></span>
     <span class="go" aria-hidden="true">${p?"Sửa ›":"Bắt đầu ›"}</span></button>`;
   h+=`<div class="srow" id="autoCard"><span class="ic" aria-hidden="true">🤖</span>
     <span class="tx"><b>Tự đặt khi có menu mới</b><small>${a.autoOn?`Đang bật · ${esc(autoSummary(p))}`:p?"App tự chọn món hợp khẩu vị và đặt giúp bạn":"Cần làm khảo sát khẩu vị trước"}</small></span>
@@ -881,12 +884,12 @@ async function autoSave(patch){
 /* Gợi ý món: chấm điểm nhanh trên máy (luôn có), rồi hỏi Gemini qua Worker (có lý do, xét cả lịch sử ăn). */
 // Từ khoá món theo khảo sát: dùng chung với Worker tự đặt (worker/src/auto.js), sửa ở đó
 function localPicks(){
-  const p=S.prefs||{}, out=[];
+  const p=prefsOn(S.prefs||{},dayKey()), out=[]; // ngày ăn chay: chỉ món chay
   for(const it of S.menu?.items||[]){
     const s=normName(it.name); let score=0; const why=[];
-    if((p.avoid||[]).some(a=>KW[a]?.test(s))) continue;
+    if((p.avoid||[]).some(a=>avoidHit(a,s))) continue;
     if(p.spicy==="Không ăn cay" && KW.cay.test(s)) continue;
-    for(const l of p.likes||[]) if(KW[l]?.test(s)){ score+=2; why.push(l.toLowerCase()); }
+    for(const l of p.likes||[]) if(likeHit(l,s)){ score+=2; why.push(l.toLowerCase()); }
     if(p.budget && it.price>p.budget) score-=3;
     if(/Healthy|nhẹ/.test(p.goal||"")){ if(/ luộc | hấp | canh | rau | salad | áp chảo /.test(s)) score+=1; if(KW["Món chiên giòn"].test(s)) score-=1; }
     if(/đạm/.test(p.goal||"") && / gà | bò | cá | trứng | ức /.test(s)) score+=1;
