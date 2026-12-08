@@ -912,11 +912,12 @@ function localPicks(){
   return out.sort((a,b)=>b.score-a.score).slice(0,3);
 }
 const suggKey = () => `${S.uid}|${dayKey()}|${S.menu?.postedAt||""}|${(S.menu?.items||[]).map(i=>i.id+":"+i.price).join(",")}|${S.prefs?.updatedAt||0}`;
-function askAI(force){
+function askAI(force,cacheOnly){ // cacheOnly: chỉ lấy kết quả đã lưu trên máy, không gọi Worker
   if(!PUSH_WORKER_URL || !hasPrefs() || !S.menu) return;
   const key=suggKey();
   if(S.sugg?.key===key && (S.sugg.loading || (!force && (S.sugg.data || S.sugg.err)))) return;
   if(!force){ try{ const c=JSON.parse(lsGet("sugg:"+S.uid)||"null"); if(c?.key===key){ S.sugg={key,data:c.data}; return; } }catch(e){} }
+  if(cacheOnly){ S.sugg={key}; return; }
   S.sugg={key,loading:true};
   pushApi("/suggest").then(data=>{ if(S.sugg?.key!==key) return; S.sugg={key,data}; lsSet("sugg:"+S.uid,JSON.stringify({key,data})); })
     .catch(e=>{ console.warn("suggest:",e); if(S.sugg?.key===key) S.sugg={key,err:e.message||"lỗi"}; })
@@ -928,12 +929,15 @@ function suggestCard(locked){
   if(S.prefsUid!==S.uid) return "";
   if(!S.prefs) return lsGet("survHide:"+S.uid) ? "" : `<section class="sugg"><div class="sg-head"><b>✨ Gợi ý món cho riêng bạn</b><button class="link muted" data-act="hideSurveyAsk" aria-label="Ẩn">Ẩn</button></div>
     <p class="hint">Làm khảo sát khẩu vị 30 giây, mỗi ngày app chọn sẵn món hợp với bạn.</p><button class="btn small press" data-act="openSurvey">Làm khảo sát</button></section>`;
-  askAI(false);
+  // Tiết kiệm lượt Gemini (gói free) + lượt đọc của Worker: chỉ tự hỏi AI khi chưa có đơn ngày này.
+  // Đã đặt (kể cả được tự đặt) thì hiện gợi ý nhanh trên máy, muốn thì bấm "Hỏi AI".
+  const ordered=!!myDay()?.items?.length;
+  if(!ordered) askAI(false); else if(S.sugg?.key!==suggKey()) askAI(false,true);
   const byId=new Map(S.menu.items.map(i=>[i.id,i])), ai=S.sugg?.key===suggKey()?S.sugg:null;
   const picks=(ai?.data?.picks?.length?ai.data.picks:localPicks()).filter(x=>byId.has(x.id));
   const from=ai?.data?.picks?.length?"AI":"local";
   let h=`<section class="sugg"><div class="sg-head"><b>✨ Gợi ý cho ${esc(firstName())}</b>${ai?.loading?`<span class="hint" style="margin:0">AI đang chọn…</span>`
-    :PUSH_WORKER_URL?`<button class="link" data-act="askAI" aria-label="Hỏi AI lại">↻ Hỏi lại</button>`:""}</div>`;
+    :PUSH_WORKER_URL?`<button class="link" data-act="askAI" aria-label="Hỏi AI">${ai?.data?"↻ Hỏi lại":"✨ Hỏi AI"}</button>`:""}</div>`;
   if(!picks.length) h+=`<p class="hint">Menu ${esc(dayWord(dayKey()))} chưa có món nào thật hợp khẩu vị của bạn.</p>`;
   h+=`<ul>${picks.map((x,i)=>{ const it=byId.get(x.id), q=S.cart[x.id]||0;
     return `<li>${thumb(it.name,i)}<span class="nm">${esc(it.name)}<small>${esc(x.reason)}</small></span><span class="r"><b class="price num">${money(it.price)}</b>

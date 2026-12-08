@@ -322,15 +322,31 @@ async function recentPopularity(env, day) {
 }
 /* Cron dự phòng: admin đăng menu nhưng /notify không tới được Worker (mạng 4G/5G chặn *.workers.dev, tắt app ngay…).
    Sau 3 phút: menu chưa được báo → chạy y như /notify (báo + tự đặt); đã báo nhưng chưa tự đặt → chỉ tự đặt. */
-async function autoOrderCron(env) {
+/* Cron 5 phút (đêm 20 phút, xem wrangler.toml). Tiết kiệm lượt đọc Firestore (gói free 50k/ngày):
+   - Đọc ngày đang nhận đơn + menu một lần, dùng chung cho tự đặt và nhắc giờ chốt (trước đây mỗi phần tự đọc lại).
+   - Menu đã chốt / chưa có thì dừng ngay (phần lớn thời gian trong ngày): 2 lượt đọc mỗi lần chạy.
+   - Đã báo + đã tự đặt cho menu này thì nhớ trong bộ nhớ của Worker (isolate thường được dùng lại giữa các lần cron),
+     khỏi đọc 2 sổ sent/* mỗi 5 phút. Mất bộ nhớ (isolate mới) thì chỉ đọc lại sổ, không sai. */
+const cronDone = new Set();
+async function cronTick(env) {
   const day = await activeDay(env);
-  const [menu, log, sent] = await Promise.all([fsGet(env, `menus/${day}`), fsGet(env, `sent/auto-${day}`), fsGet(env, `sent/menu-${day}`)]);
+  const menu = await fsGet(env, `menus/${day}`);
   if (!menu || !(menu.items || []).length) return { skipped: "không có menu" };
+  if (menu.status === "closed") return { skipped: "đã chốt" };
+  const cfg = +menu.closeAt ? {} : ((await fsGet(env, "config/settings")) || {}); // giờ chốt mặc định chỉ cần cho menu cũ chưa có closeAt
+  if (menu.status !== "open" && closeAtOf(menu, day, cfg) <= Date.now()) return { skipped: "đã chốt" };
+  const auto = await autoOrderCron(env, day, menu, cfg).catch(e => ({ error: e.message }));
+  const remind = await remindTodo(env, true, { day, menu, cfg }).catch(e => ({ error: e.message }));
+  return { auto, remind };
+}
+async function autoOrderCron(env, day, menu, cfg) {
+  const mark = `${day}|${menu.postedAt || ""}|${menu.items.map(i => i?.id).join(",")}`;
+  if (cronDone.has(mark)) return { skipped: "không có việc" };
+  const [log, sent] = await Promise.all([fsGet(env, `sent/auto-${day}`), fsGet(env, `sent/menu-${day}`)]);
   const autoDone = log && log.postedAt === String(menu.postedAt || "");
   const seen = new Set(sent?.ids || []), notified = menu.items.every(i => !i?.name || seen.has(i.id));
-  if (autoDone && notified) return { skipped: "không có việc" };
+  if (autoDone && notified) { if (cronDone.size > 50) cronDone.clear(); cronDone.add(mark); return { skipped: "không có việc" }; }
   if (Date.now() - (+menu.postedAt || 0) < 3 * 60_000) return { skipped: "đợi /notify" }; // để /notify của admin chạy trước
-  const cfg = (await fsGet(env, "config/settings")) || {};
   if (autoGate(menu, closeAtOf(menu, day, cfg), Date.now()).skipped) return { skipped: "menu đã chốt" };
   if (!notified) return { notify: await notifyMenu(env) };
   const r = await autoOrder(env, day, menu, cfg);
@@ -341,10 +357,10 @@ async function autoOrderCron(env) {
   }
   return { ...r, done: uids.length };
 }
-async function remindTodo(env, auto) {
-  const day = await activeDay(env);
-  const cfg = (await fsGet(env, "config/settings")) || {};
-  const menu = await fsGet(env, `menus/${day}`);
+async function remindTodo(env, auto, ctx) { // ctx = { day, menu, cfg } cron đã đọc sẵn
+  const day = ctx?.day || await activeDay(env);
+  const menu = ctx ? ctx.menu : await fsGet(env, `menus/${day}`);
+  const cfg = ctx ? ctx.cfg : (+menu?.closeAt ? {} : (await fsGet(env, "config/settings")) || {});
   if (!menu || !(menu.items || []).length) return { skipped: "Chưa có menu" };
   if (menu.status === "closed") return { skipped: "Đã chốt đơn" };
   const close = closeAtOf(menu, day, cfg), left = Math.ceil((close - Date.now()) / 60_000);
@@ -636,7 +652,6 @@ export default {
 
   async scheduled(event, env, ctx) {
     if (!env.FIREBASE_SA) return;
-    ctx.waitUntil(autoOrderCron(env).then(r => console.log("cron tự đặt:", JSON.stringify(r))).catch(e => console.error("cron tự đặt lỗi:", e))
-      .then(() => remindTodo(env, true)).then(r => console.log("cron nhắc:", JSON.stringify(r))).catch(e => console.error("cron lỗi:", e)));
+    ctx.waitUntil(cronTick(env).then(r => console.log("cron:", JSON.stringify(r))).catch(e => console.error("cron lỗi:", e)));
   }
 };
