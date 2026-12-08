@@ -84,8 +84,10 @@ service cloud.firestore {
       function strs(l) { return l is list && l.size() <= 12; }
       allow read, delete: if isMember() && request.auth.uid == uid;
       allow create, update: if isMember() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['likes', 'avoid', 'spicy', 'goal', 'budget', 'variety', 'note', 'updatedAt', 'autoOn', 'autoCount', 'autoMax', 'vegDays'])
-        && strs(request.resource.data.get('vegDays', []))  // ăn chay ngày nào: mùng 1, rằm, thứ trong tuần
+        && request.resource.data.keys().hasOnly(['likes', 'avoid', 'spicy', 'goal', 'budget', 'variety', 'note', 'updatedAt', 'autoOn', 'autoCount', 'autoMax', 'vegDays', 'vegLunar'])
+        // Ăn chay: vegDays = thứ trong tuần (hoặc ["Không"]), vegLunar = các ngày âm lịch 1..30
+        && strs(request.resource.data.get('vegDays', []))
+        && request.resource.data.get('vegLunar', []) is list && request.resource.data.get('vegLunar', []).size() <= 30
         // Tự đặt món khi có menu mới: bật/tắt, số món (1-3), giá tối đa mỗi món (0 = không giới hạn)
         && request.resource.data.get('autoOn', false) is bool
         && request.resource.data.get('autoCount', 1) is int && request.resource.data.get('autoCount', 1) >= 1 && request.resource.data.get('autoCount', 1) <= 3

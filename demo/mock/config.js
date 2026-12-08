@@ -1,7 +1,7 @@
 // Cấu hình demo + Worker giả lập (chặn fetch tới PUSH_WORKER_URL, trả lời ngay trong trình duyệt).
 // /suggest ở đây chấm điểm theo luật đơn giản để xem giao diện; bản thật do Gemini chọn và viết lý do.
 import { store } from "./store.js";
-import { autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc } from "../../worker/src/auto.js?v=4"; // đúng luật tự đặt của Worker thật
+import { autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc } from "../../worker/src/auto.js?v=5"; // đúng luật tự đặt của Worker thật
 
 export const firebaseConfig = { apiKey: "demo", projectId: "demo" };
 export const ALLOWED_DOMAIN = "";

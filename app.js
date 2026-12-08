@@ -2,7 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, initializeFirestore, memoryLocalCache, doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch, deleteField, query, where, collectionGroup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, ALLOWED_DOMAIN, APP_CHECK_SITE_KEY, VAPID_KEY, PUSH_WORKER_URL } from "./config.js?v=9";
-import { KW, normName, VEG_DAYS, prefsOn, likeHit, avoidHit, dishIcon } from "./worker/src/auto.js?v=4";
+import { KW, normName, prefsOn, likeHit, avoidHit, dishIcon, VEG_WEEKDAYS, VEG_PRESETS, vegLunarOf, vegText, lunarInfo } from "./worker/src/auto.js?v=5";
 
 performance.mark?.("app:start"); // đo tốc độ mở app (DevTools → Performance)
 const TZ = "Asia/Ho_Chi_Minh";
@@ -795,8 +795,8 @@ const SURVEY = [
   {k:"goal",q:"Bữa trưa bạn muốn…",o:["Ăn no, đủ năng lượng","Ăn nhẹ, giữ dáng","Healthy, ít dầu mỡ","Nhiều đạm (tập gym)","Ngon là được"]},
   {k:"budget",q:"Ngân sách mỗi bữa?",o:[["Không giới hạn",0],["Tới 35k",35000],["Tới 45k",45000],["Tới 60k",60000]]},
   {k:"variety",q:"Thích ăn quen hay thử mới?",o:["Thích món quen","Lúc quen lúc lạ","Thích thử món mới"]},
-  // Ngày chay: tự đặt + gợi ý chỉ chọn món chay hôm đó (worker/src/auto.js isVegDay). "Không" chọn riêng, không đi cùng ngày khác
-  {k:"vegDays",multi:true,q:"Bạn có ăn chay ngày nào không?",o:VEG_DAYS}
+  // Ngày chay: tự đặt + gợi ý chỉ chọn món chay hôm đó (worker/src/auto.js isVegDay). Vẽ riêng: vegView()
+  {k:"veg",q:"Bạn có ăn chay ngày nào không?",custom:true}
 ];
 const optVal = o => Array.isArray(o)?o[1]:o, optLabel = o => Array.isArray(o)?o[0]:o;
 function ensurePrefs(){
@@ -808,11 +808,23 @@ function ensurePrefs(){
 const hasPrefs = () => S.prefsUid===S.uid && !!S.prefs;
 function prefsSummary(p){
   const b=SURVEY.find(x=>x.k==="budget").o.find(o=>o[1]===p.budget);
-  const veg=(p.vegDays||[]).filter(v=>v!=="Không");
-  return [p.likes?.length?`Thích ${p.likes.join(", ").toLowerCase()}`:"", p.avoid?.length?`không ăn ${p.avoid.join(", ").toLowerCase()}`:"", veg.length?`ăn chay ${veg.join(", ").toLowerCase()}`:"", p.spicy, p.goal, b&&p.budget?b[0].toLowerCase():""].filter(Boolean).join(" · ");
+  const veg=vegText(p);
+  return [p.likes?.length?`Thích ${p.likes.join(", ").toLowerCase()}`:"", p.avoid?.length?`không ăn ${p.avoid.join(", ").toLowerCase()}`:"", veg?`ăn chay ${veg}`:"", p.spicy, p.goal, b&&p.budget?b[0].toLowerCase():""].filter(Boolean).join(" · ");
 }
 // Khảo sát: màn riêng (nút quay lại + thanh Lưu dính dưới), mỗi câu một thẻ đánh số
-const answered = (q,d) => q.multi ? d[q.k].length>0 : q.k==="budget" ? true : !!d[q.k];
+const answered = (q,d) => q.k==="veg" ? d.vegNo || d.vegLunar.length>0 || d.vegDays.length>0 : q.multi ? d[q.k].length>0 : q.k==="budget" ? true : !!d[q.k];
+/* Câu ăn chay: "Không", chọn nhanh (mùng 1 & rằm, tứ trai, thập trai), lịch 30 ngày âm để chọn tự do, thứ trong tuần */
+function vegView(d){
+  const on=n=>d.vegLunar.includes(n), li=lunarInfo(vnNow().key);
+  const same=(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]), cur=[...d.vegLunar].sort((a,b)=>a-b);
+  return `<div class="chips"><button class="pick press" data-act="vegNo" aria-pressed="${d.vegNo}">Không ăn chay</button>
+      ${VEG_PRESETS.map(([l,days],k)=>`<button class="pick press" data-act="vegPreset" data-v="${k}" aria-pressed="${same(cur,days)}">${esc(l)}<small> · ${days.join(", ")}</small></button>`).join("")}</div>
+    <p class="field">Ngày âm lịch <small>(hôm nay ngày ${li.d} âm)</small></p>
+    <div class="lunar" role="group" aria-label="Ngày âm lịch ăn chay">${Array.from({length:30},(_,i)=>i+1).map(n=>`<button class="press" data-act="vegLunar" data-v="${n}" aria-pressed="${on(n)}" aria-label="Ngày ${n} âm lịch">${n}</button>`).join("")}</div>
+    ${on(30)?`<p class="hint" style="margin:8px 0 0">Tháng thiếu (29 ngày) thì ngày 30 tính vào ngày 29.</p>`:""}
+    <p class="field">Thứ trong tuần</p>
+    <div class="chips" role="group" aria-label="Thứ ăn chay">${VEG_WEEKDAYS.map(w=>`<button class="pick press" data-act="vegWeek" data-v="${w}" aria-pressed="${d.vegDays.includes(w)}">${w}</button>`).join("")}</div>`;
+}
 function surveyView(){
   const d=S.survey, done=SURVEY.filter(q=>answered(q,d)).length;
   let h=`<div class="ed-head"><button class="back press" data-act="cancelSurvey" aria-label="Quay lại">‹</button><h2>Khẩu vị của bạn</h2></div>
@@ -820,6 +832,7 @@ function surveyView(){
     <div class="sv-prog" aria-hidden="true"><i style="width:${Math.round(done/SURVEY.length*100)}%"></i></div>
     <div class="survey">`;
   SURVEY.forEach((q,n)=>{
+    if(q.custom){ h+=`<section class="card step${answered(q,d)?" done":""}"><h3><i>${answered(q,d)?"✓":n+1}</i>${esc(q.q)}<span>chọn nhiều</span></h3>${vegView(d)}</section>`; return; }
     h+=`<section class="card step${answered(q,d)?" done":""}"><h3><i>${answered(q,d)?"✓":n+1}</i>${esc(q.q)}${q.multi?`<span>chọn nhiều</span>`:""}</h3><div class="chips" role="group" aria-label="${esc(q.q)}">`;
     for(const o of q.o){ const v=optVal(o), on=q.multi?d[q.k].includes(v):d[q.k]===v;
       h+=`<button class="pick press" data-act="survPick" data-q="${q.k}" data-v="${esc(String(v))}" aria-pressed="${on}">${esc(optLabel(o))}</button>`; }
@@ -831,20 +844,20 @@ function surveyView(){
 }
 function openSurvey(){
   const p=S.prefs||{};
-  S.survey={likes:[...(p.likes||[])],avoid:[...(p.avoid||[])],vegDays:[...(p.vegDays||[])],spicy:p.spicy||"",goal:p.goal||"",budget:+p.budget||0,variety:p.variety||"",note:p.note||""};
+  S.survey={likes:[...(p.likes||[])],avoid:[...(p.avoid||[])],vegDays:(p.vegDays||[]).filter(x=>VEG_WEEKDAYS.includes(x)),vegLunar:vegLunarOf(p),vegNo:(p.vegDays||[]).includes("Không"),spicy:p.spicy||"",goal:p.goal||"",budget:+p.budget||0,variety:p.variety||"",note:p.note||""};
   S.tab="me"; render(); window.scrollTo({top:0});
 }
 function survPick(q,v){
   const def=SURVEY.find(x=>x.k===q); if(!def) return;
   const d=S.survey;
-  if(def.multi){ d[q]=d[q].includes(v)?d[q].filter(x=>x!==v):[...d[q],v];
-    if(q==="vegDays") d[q]=v==="Không"&&d[q].includes("Không")?["Không"]:d[q].filter(x=>x!=="Không"); } // "Không" loại trừ các ngày khác
+  if(def.multi){ d[q]=d[q].includes(v)?d[q].filter(x=>x!==v):[...d[q],v]; }
   else if(q==="budget") d[q]=+v||0;
   else d[q]=d[q]===v?"":v;
   render();
 }
 async function saveSurvey(){
-  const d=S.survey, data={likes:d.likes.slice(0,12),avoid:d.avoid.slice(0,12),vegDays:d.vegDays.slice(0,12),spicy:d.spicy,goal:d.goal,budget:d.budget,variety:d.variety,note:d.note.trim().slice(0,200),updatedAt:Date.now(),...autoOf(S.prefs)};
+  const d=S.survey, data={likes:d.likes.slice(0,12),avoid:d.avoid.slice(0,12),
+    vegDays:d.vegNo?["Không"]:d.vegDays.slice(0,12), vegLunar:d.vegNo?[]:[...new Set(d.vegLunar)].filter(n=>n>=1&&n<=30).sort((a,b)=>a-b),spicy:d.spicy,goal:d.goal,budget:d.budget,variety:d.variety,note:d.note.trim().slice(0,200),updatedAt:Date.now(),...autoOf(S.prefs)};
   await setDoc(doc(fs,"prefs",S.uid),data);
   S.prefs=data; S.prefsUid=S.uid; S.survey=null; S.sugg=null;
   toast("Đã lưu khẩu vị. Qua tab Chọn món xem gợi ý nhé ✨"); render(); window.scrollTo({top:0});
@@ -957,6 +970,15 @@ async function meClick(act,b){
   else if(act==="repXlsx"){ await monthXlsx(); }
   else if(act==="openSurvey"){ openSurvey(); }
   else if(act==="survPick"){ survPick(b.dataset.q,b.dataset.v); }
+  else if(["vegNo","vegPreset","vegLunar","vegWeek"].includes(act) && S.survey){
+    const d=S.survey, tog=(a,x)=>a.includes(x)?a.filter(y=>y!==x):[...a,x];
+    if(act==="vegNo"){ d.vegNo=!d.vegNo; if(d.vegNo){ d.vegLunar=[]; d.vegDays=[]; } }
+    else { d.vegNo=false;
+      if(act==="vegPreset"){ const days=VEG_PRESETS[+b.dataset.v]?.[1]||[]; const same=days.length===d.vegLunar.length&&days.every(x=>d.vegLunar.includes(x)); d.vegLunar=same?[]:[...days]; }
+      else if(act==="vegLunar") d.vegLunar=tog(d.vegLunar,+b.dataset.v);
+      else d.vegDays=tog(d.vegDays,b.dataset.v); }
+    render();
+  }
   else if(act==="cancelSurvey"){ S.survey=null; render(); window.scrollTo({top:0}); }
   else if(act==="signOut"){ if(confirm(`Đăng xuất khỏi ${S.authUser?.email||"tài khoản"}?`)) await signOut(auth); }
   else if(act==="saveSurvey"){ b.disabled=true; try{ await saveSurvey(); } finally{ b.disabled=false; } }
@@ -970,7 +992,7 @@ async function meClick(act,b){
     if(!S.cart[id]){ S.cart[id]=1; S.cartDirty=true; } render();
   }
 }
-const ME_ACTS = new Set(["signOut","payToggle","payClaim","payClaimAll","payUnclaim","payInfoReset","goPay","repMonth","repScope","repReload","repXlsx","openSurvey","survPick","cancelSurvey","saveSurvey","askAI","hideSurveyAsk","suggestPick","autoToggle","autoSet","goAuto"]);
+const ME_ACTS = new Set(["vegNo","vegPreset","vegLunar","vegWeek","signOut","payToggle","payClaim","payClaimAll","payUnclaim","payInfoReset","goPay","repMonth","repScope","repReload","repXlsx","openSurvey","survPick","cancelSurvey","saveSurvey","askAI","hideSurveyAsk","suggestPick","autoToggle","autoSet","goAuto"]);
 
 /* ---------- summary tab ---------- */
 function aggregate(){

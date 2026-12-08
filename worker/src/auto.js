@@ -69,23 +69,43 @@ function newMoonDay(k) {
   const dt = T < -11 ? 0.001 + 0.000839 * T + 0.0002261 * T2 - 0.00000845 * T3 - 0.000000081 * T * T3 : -0.000278 + 0.000265 * T + 0.000262 * T2;
   return Math.floor(jd1 + c - dt + 0.5 + 7 / 24);
 }
-// "YYYY-MM-DD" (dương lịch) → ngày âm 1..30
-export function lunarDay(day) {
+// "YYYY-MM-DD" (dương lịch) → { d: ngày âm 1..30, len: số ngày của tháng âm đó (29 tháng thiếu, 30 tháng đủ) }
+export function lunarInfo(day) {
   const [y, m, d] = day.split("-").map(Number), jd = jdOf(d, m, y);
   const k = Math.floor((jd - 2415021.076998695) / 29.530588853);
-  let start = newMoonDay(k + 1); if (start > jd) start = newMoonDay(k);
-  return jd - start + 1;
+  let start = newMoonDay(k + 1), next = newMoonDay(k + 2);
+  if (start > jd) { next = start; start = newMoonDay(k); }
+  return { d: jd - start + 1, len: next - start };
 }
-/* Ăn chay theo ngày (khảo sát "vegDays"): "Mùng 1 âm lịch", "Rằm (15 âm lịch)", "Thứ 2".."Thứ 7", "Chủ nhật"; "Không" = không chay.
+export const lunarDay = day => lunarInfo(day).d;
+/* Ăn chay theo ngày, lưu trong khảo sát:
+   - vegLunar: các ngày âm lịch [1..30], tuỳ người (mùng 1 + rằm, tứ trai 1 14 15 30, thập trai…).
+     Tháng thiếu (29 ngày) thì ai ăn ngày 30 sẽ ăn vào ngày 29 (ngày cuối tháng).
+   - vegDays: các thứ trong tuần ("Thứ 2".."Thứ 6"), hoặc ["Không"] = không ăn chay ngày nào.
+     Bản khảo sát đầu tiên lưu "Mùng 1 âm lịch" / "Rằm (15 âm lịch)" ở vegDays: vẫn đọc được.
    Ngày chay thì coi như chọn thêm "Ăn chay" trong "Không ăn được" (chỉ chọn món chay). */
-export const VEG_DAYS = ["Không", "Mùng 1 âm lịch", "Rằm (15 âm lịch)", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6"];
-export function isVegDay(p, day) {
+export const VEG_WEEKDAYS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6"];
+export const VEG_PRESETS = [["Mùng 1 & rằm", [1, 15]], ["Tứ trai", [1, 14, 15, 30]], ["Thập trai", [1, 8, 14, 15, 18, 23, 24, 28, 29, 30]]];
+export function vegLunarOf(p) {
   const v = Array.isArray(p?.vegDays) ? p.vegDays : [];
-  if (!v.length || !/^\d{4}-\d{2}-\d{2}$/.test(day || "")) return false;
-  const wd = new Date(day + "T00:00:00Z").getUTCDay(), wdName = wd ? `Thứ ${wd + 1}` : "Chủ nhật";
-  if (v.includes(wdName)) return true;
-  const ld = (v.includes("Mùng 1 âm lịch") || v.includes("Rằm (15 âm lịch)")) ? lunarDay(day) : 0;
-  return (ld === 1 && v.includes("Mùng 1 âm lịch")) || (ld === 15 && v.includes("Rằm (15 âm lịch)"));
+  const set = new Set((Array.isArray(p?.vegLunar) ? p.vegLunar : []).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 30));
+  if (v.includes("Mùng 1 âm lịch")) set.add(1);
+  if (v.includes("Rằm (15 âm lịch)")) set.add(15);
+  return [...set].sort((a, b) => a - b);
+}
+export function isVegDay(p, day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day || "")) return false;
+  const v = Array.isArray(p?.vegDays) ? p.vegDays : [], lunar = vegLunarOf(p);
+  const wd = new Date(day + "T00:00:00Z").getUTCDay();
+  if (v.includes(wd ? `Thứ ${wd + 1}` : "Chủ nhật")) return true;
+  if (!lunar.length) return false;
+  const { d, len } = lunarInfo(day);
+  return lunar.includes(d) || (d === len && len === 29 && lunar.includes(30));
+}
+// Mô tả ngắn cho người đọc / prompt AI: "ăn chay ngày 1, 15 âm lịch, thứ 6"
+export function vegText(p) {
+  const lunar = vegLunarOf(p), wk = (Array.isArray(p?.vegDays) ? p.vegDays : []).filter(x => /^Thứ|^Chủ/.test(x));
+  return [lunar.length ? `ngày ${lunar.join(", ")} âm lịch` : "", wk.join(", ").toLowerCase()].filter(Boolean).join(", ");
 }
 // Khảo sát dùng cho một ngày cụ thể: ngày chay thì thêm "Ăn chay" vào danh sách không ăn
 export const prefsOn = (p, day) => isVegDay(p, day) && !(p.avoid || []).includes("Ăn chay") ? { ...p, avoid: [...(p.avoid || []), "Ăn chay"] } : p;

@@ -1,7 +1,7 @@
 // Test luật tự đặt món (worker/src/auto.js). Chạy: cd worker && npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoPick, autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc, normName, popularity, lunarDay, isVegDay, prefsOn, KW, isVeg, likeHit, dishIcon } from "../src/auto.js";
+import { autoPick, autoGate, autoLogCheck, autoSkip, autoPlan, autoOrderDoc, normName, popularity, lunarDay, lunarInfo, isVegDay, prefsOn, KW, isVeg, likeHit, dishIcon, vegLunarOf, vegText, VEG_PRESETS } from "../src/auto.js";
 
 const fixed = () => 0; // bỏ phần ngẫu nhiên khi cùng điểm để kết quả cố định
 const MENU = [
@@ -267,4 +267,33 @@ test("người ăn chay / thích món chay không được gợi ý Đậu hũ n
   assert.deepEqual(autoPick(menu, { avoid: ["Ăn chay"], autoCount: 3 }, fixed).map(i => i.id), ["nam"]);
   assert.deepEqual(autoPick(menu, { autoCount: 3, vegDays: ["Thứ 6"] }, fixed).length, 3, "autoPick không tự xét ngày");
   assert.deepEqual(autoPlan(menu, [{ uid: "a", p: { autoOn: true, autoCount: 3, vegDays: ["Thứ 6"] } }], new Set(), fixed, {}, "2026-12-11")[0].lines.map(i => i.id), ["nam"]);
+});
+
+test("ăn chay theo ngày âm tuỳ người (vegLunar), tháng thiếu thì ngày 30 tính vào 29", () => {
+  assert.deepEqual(lunarInfo("2026-02-17"), { d: 1, len: 30 }); // tháng Giêng 2026 đủ
+  assert.deepEqual(lunarInfo("2026-03-19"), { d: 1, len: 29 }); // tháng 2 âm 2026 thiếu
+  const tuTrai = { vegLunar: [1, 14, 15, 30] };
+  assert.ok(isVegDay(tuTrai, "2026-03-02") && isVegDay(tuTrai, "2026-03-03")); // 14, 15 tháng Giêng
+  assert.ok(isVegDay(tuTrai, "2026-03-18"), "30 tháng Giêng (tháng đủ)");
+  assert.ok(!isVegDay(tuTrai, "2026-03-17"), "29 của tháng đủ không phải ngày chay");
+  assert.ok(isVegDay(tuTrai, "2026-04-16"), "tháng thiếu: ngày 29 (cuối tháng) thay cho ngày 30");
+  assert.ok(!isVegDay({ vegLunar: [29] }, "2026-04-17"), "mùng 1 tháng sau không bị tính");
+  assert.ok(isVegDay({ vegLunar: [29] }, "2026-04-16"));
+  assert.ok(!isVegDay({ vegLunar: [8] }, "2026-03-03"));
+  assert.ok(isVegDay({ vegLunar: [8] }, "2026-02-24")); // 8 tháng Giêng
+  // thứ trong tuần + kiểu lưu cũ + "Không"
+  assert.ok(isVegDay({ vegDays: ["Thứ 6"], vegLunar: [] }, "2026-12-11"));
+  assert.ok(isVegDay({ vegDays: ["Mùng 1 âm lịch"] }, "2026-12-09"), "kiểu lưu cũ vẫn đọc được");
+  assert.ok(!isVegDay({ vegDays: ["Không"], vegLunar: [] }, "2026-12-09"));
+  assert.ok(!isVegDay({}, "2026-12-09") && !isVegDay(null, "2026-12-09") && !isVegDay({ vegLunar: [1] }, "sai-ngày"));
+  assert.deepEqual(vegLunarOf({ vegLunar: [15, 1, 1, 0, 31, "x", 2.5], vegDays: ["Rằm (15 âm lịch)"] }), [1, 15], "lọc rác, bỏ trùng, sắp xếp");
+  assert.equal(vegText({ vegLunar: [1, 15], vegDays: ["Thứ 6"] }), "ngày 1, 15 âm lịch, thứ 6");
+  assert.equal(vegText({ vegDays: ["Không"] }), "");
+  assert.deepEqual(VEG_PRESETS.find(([l]) => l === "Tứ trai")[1], [1, 14, 15, 30]);
+  // cả tháng: đúng số ngày chay theo tứ trai (4 ngày, tháng thiếu vẫn đủ 4)
+  for (const [start, len] of [["2026-02-17", 30], ["2026-03-19", 29]]) {
+    let n = 0; const t0 = Date.parse(start + "T00:00:00Z");
+    for (let i = 0; i < len; i++) if (isVegDay(tuTrai, new Date(t0 + i * 864e5).toISOString().slice(0, 10))) n++;
+    assert.equal(n, 4, `tứ trai tháng bắt đầu ${start}`);
+  }
 });
