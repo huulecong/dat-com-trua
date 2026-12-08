@@ -61,9 +61,20 @@ function vietqr(bin,acc,amount,info){
   const p=tlv("00","01")+tlv("01",amount?"12":"11")+tlv("38",m)+tlv("53","704")+(amount?tlv("54",String(Math.round(amount))):"")+tlv("58","VN")+(info?tlv("62",tlv("08",info.slice(0,25))):"")+"6304";
   return p+crc16(p);
 }
-// Nội dung CK: một bữa "COM 0612 TEN", trả gộp "CONG NO TEN" (tối đa 25 ký tự)
+// Nội dung CK (tối đa 25 ký tự, không dấu): một bữa "COM 0612 TEN"
 const dayInfo = day => ascii(`COM ${day.slice(8,10)}${day.slice(5,7)} ${S.myName}`).slice(0,25);
-const debtInfo = () => ascii(`CONG NO ${S.myName}`).slice(0,25);
+/* Trả gộp: ghi rõ các ngày để admin đối chiếu sao kê, gọn dần cho vừa 25 ký tự:
+   "COM 1 3 4T12 NGUYEN VAN A" → "COM 1 3 4T12 A" (tên gọi) → "COM 5 BUA 1T12 8T12 A" */
+function debtInfo(days){
+  days=[...days].sort(); if(days.length===1) return dayInfo(days[0]);
+  const full=ascii(S.myName), given=full.split(" ").pop()||"";
+  const byM=[]; for(const d of days){ const m=+d.slice(5,7), last=byM[byM.length-1]; if(last?.m===m) last.d.push(+d.slice(8,10)); else byM.push({m,d:[+d.slice(8,10)]}); }
+  const grp=byM.map(x=>`${x.d.join(" ")}T${x.m}`).join(" "), dm=d=>`${+d.slice(8,10)}T${+d.slice(5,7)}`;
+  const c=[`COM ${grp} ${full}`,`COM ${grp} ${given}`,`COM ${days.length} BUA ${dm(days[0])} ${dm(days[days.length-1])} ${given}`];
+  return (c.find(s=>s.length<=25)||c[2]).slice(0,25);
+}
+// Nội dung người dùng tự sửa: chỉ giữ chữ không dấu / số / dấu cách (ngân hàng hay bỏ ký tự khác), tối đa 25
+const cleanInfo = s => ascii(s).slice(0,25);
 function qrSvg(text){
   if(typeof window.qrcode!=="function") return null;
   try{ const q=window.qrcode(0,"M"); q.addData(text); q.make(); return q.createSvgTag({cellSize:4,margin:0,scalable:true}); }catch(e){ return null; }
@@ -653,20 +664,48 @@ function profileHead(){
   </section>`;
 }
 /* Trả tiền: thẻ trả gộp (mọi bữa chưa trả, kể cả tháng khác) ở đầu trang + nút Trả ở từng bữa.
-   Hết nợ thì không có thẻ (chip "Đã trả hết" ở đầu trang đã đủ). */
+   Hết nợ thì không có thẻ (chip "Đã trả hết" ở đầu trang đã đủ).
+   Luồng xác nhận: người trả chọn bữa → chuyển khoản → "Tôi đã chuyển" (paidClaim + claimInfo + claimAt, các bữa chuyển cùng lần
+   chung một claimAt) → admin "Đã nhận" (paid) hoặc "Chưa nhận được" (bỏ paidClaim, claimNo = true để người trả biết). */
 const payClaimBtn = (act,day,label) => `<button class="btn block press" data-act="${act}"${day?` data-day="${esc(day)}"`:""}>${label}</button>`;
+const claimFields = info => ({paidClaim:true,claimInfo:cleanInfo(info),claimAt:Date.now(),claimNo:deleteField()});
+// Trạng thái chọn bữa của thẻ trả gộp: S.payOff = các ngày người dùng bỏ tick, S.payInfo = nội dung tự sửa (null = tự tạo)
+function paySel(){
+  const {list}=myDebt(), todo=list.filter(o=>!o.paidClaim), off=S.payOff||(S.payOff=new Set());
+  const sel=todo.filter(o=>!off.has(o.day));
+  return {list,todo,sel,total:sel.reduce((a,o)=>a+o.total,0),auto:sel.length?debtInfo(sel.map(o=>o.day)):""};
+}
+const payInfoNow = p => S.payInfo!=null ? (cleanInfo(S.payInfo)||p.auto) : p.auto;
 function payCard(){
   if(!S.debt) return "";
   const {list,total}=myDebt();
   if(!list.length) return "";
-  const open=S.payOpen==="all", single=list.length===1, todo=list.filter(o=>!o.paidClaim), wait=list.length-todo.length;
-  return `<section class="ticket paycard" id="payCard" aria-label="Các bữa chưa trả">
+  const open=S.payOpen==="all", p=paySel(), wait=list.length-p.todo.length, no=list.filter(o=>o.claimNo).length;
+  const line = o => {
+    const st = o.paidClaim ? `<em class="wait">· chờ admin xác nhận</em>${open?` <button class="link muted" data-act="payUnclaim" data-day="${esc(o.day)}" style="padding:0;font-size:12.5px">Huỷ báo</button>`:""}`
+      : o.claimNo ? `<em class="owe">· admin chưa nhận được</em>` : "";
+    const box = open && !o.paidClaim ? `<input type="checkbox" data-payday="${esc(o.day)}" ${S.payOff?.has(o.day)?"":"checked"} aria-label="Trả bữa ${esc(dateLabel(o.day))}">` : "";
+    if(open) return `<li class="pick-line"><label>${box||`<span class="pl-ic" aria-hidden="true">🕓</span>`}<span>${esc(dateLabel(o.day))} ${st}</span></label><span class="num">${money(o.total)}</span></li>`;
+    return `<li><span>${esc(dateLabel(o.day))} ${st}</span><span class="num">${money(o.total)}</span></li>`;
+  };
+  let h=`<section class="ticket paycard" id="payCard" aria-label="Các bữa chưa trả">
     <div class="t-head"><div><p class="t-title">Bạn còn nợ · ${list.length} bữa${wait?` · ${wait} chờ xác nhận`:""}</p><p class="t-total num">${money(total)}</p></div>
-      <button class="btn small ${open?"ghost ":""}press" data-act="payToggle" data-v="all" aria-expanded="${open}">${open?"Đóng":single?"Trả ngay":"Trả gộp"}</button></div>
-    <ul class="lines">${(open||list.length<=4?list:list.slice(0,3)).map(o=>`<li><span>${esc(dateLabel(o.day))}${o.paidClaim?` <em class="wait">· chờ xác nhận</em>`:""}</span><span class="num">${money(o.total)}</span></li>`).join("")}
-      ${!open&&list.length>4?`<li><button class="link" data-act="payToggle" data-v="all" style="padding:0">+ ${list.length-3} bữa nữa</button></li>`:""}</ul>
-    ${open?payBlock(total,single?dayInfo(list[0].day):debtInfo())+(todo.length?`<div class="t-foot">${payClaimBtn("payClaimAll","",`✅ Tôi đã chuyển ${single?"":"gộp "}${money(total)}`)}</div>`:""):""}
-  </section>`;
+      <button class="btn small ${open?"ghost ":""}press" data-act="payToggle" data-v="all" aria-expanded="${open}">${open?"Đóng":p.todo.length>1?"Trả gộp":p.todo.length?"Trả ngay":"Xem"}</button></div>
+    ${no&&!open?`<p class="t-note owe">⚠️ Admin chưa nhận được tiền ${no} bữa, kiểm tra lại giao dịch rồi báo lại nhé.</p>`:""}
+    ${open&&p.todo.length>1?`<p class="t-note">Bỏ tick những bữa chưa muốn trả lần này.</p>`:""}
+    <ul class="lines">${(open||list.length<=4?list:list.slice(0,3)).map(line).join("")}
+      ${!open&&list.length>4?`<li><button class="link" data-act="payToggle" data-v="all" style="padding:0">+ ${list.length-3} bữa nữa</button></li>`:""}</ul>`;
+  if(!open) return h+`</section>`;
+  if(!p.todo.length) return h+`<p class="hint center">Đã báo chuyển khoản hết, chờ admin xác nhận.</p></section>`;
+  if(!p.sel.length) return h+`<p class="hint center">Chọn ít nhất một bữa để trả.</p></section>`;
+  const info=payInfoNow(p);
+  h+=`<div class="pay-sum"><span>Trả lần này · ${p.sel.length} bữa</span><b class="num">${money(p.total)}</b></div>
+    <div class="pay-info"><label class="field" for="payInfo">Nội dung chuyển khoản <small>(không dấu, tối đa 25 ký tự)</small></label>
+      <div class="pay-info-row"><input type="text" id="payInfo" maxlength="25" autocomplete="off" value="${esc(info)}">
+      ${S.payInfo!=null&&cleanInfo(S.payInfo)!==p.auto?`<button class="link muted" data-act="payInfoReset" style="padding:0 4px">Mặc định</button>`:""}</div></div>
+    <div id="payAllBox">${payBlock(p.total,info)}</div>
+    <div class="t-foot">${payClaimBtn("payClaimAll","",`✅ Tôi đã chuyển ${money(p.total)}${p.sel.length>1?` (${p.sel.length} bữa)`:""}`)}</div>`;
+  return h+`</section>`;
 }
 // Chi tiêu tháng: số lớn + biểu đồ từng ngày + đã trả / còn nợ + món hay ăn
 function spendCard(rows){
@@ -892,16 +931,23 @@ async function meClick(act,b){
   if(act==="repMonth"){ R.ym=addMonths(R.ym,+b.dataset.v); R.rows=null; R.key=""; render(); }
   else if(act==="repScope"){ R.scope=b.dataset.v==="all"&&S.isAdmin?"all":"me"; R.rows=null; R.key=""; render(); }
   else if(act==="repReload"){ R.key=""; R.err=null; render(); }
-  else if(act==="payToggle"){ S.payOpen=S.payOpen===b.dataset.v?null:b.dataset.v; render(); }
+  else if(act==="payToggle"){ S.payOpen=S.payOpen===b.dataset.v?null:b.dataset.v; if(S.payOpen==="all"){ S.payOff=new Set(); S.payInfo=null; } render(); }
   else if(act==="payClaim"){
     const day=b.dataset.day; if(!isDayKey(day)) return;
-    b.disabled=true; await updateDoc(doc(fs,"days",day,"orders",S.uid),{paidClaim:true}); S.payOpen=null; toast("Đã báo admin là bạn đã chuyển khoản"); render();
+    b.disabled=true; await updateDoc(doc(fs,"days",day,"orders",S.uid),claimFields(dayInfo(day))); S.payOpen=null; toast("Đã báo admin là bạn đã chuyển khoản"); render();
   }
   else if(act==="payClaimAll"){
-    const list=myDebt().list.filter(o=>!o.paidClaim); if(!list.length) return;
-    b.disabled=true; const wb=writeBatch(fs); list.forEach(o=>wb.update(doc(fs,"days",o.day,"orders",S.uid),{paidClaim:true})); await wb.commit();
-    S.payOpen=null; toast(`Đã báo admin là bạn đã chuyển khoản ${list.length} bữa`); render();
+    const p=paySel(); if(!p.sel.length) return;
+    const info=payInfoNow(p);
+    if(!confirm(`Báo admin bạn đã chuyển ${money(p.total)} cho ${p.sel.length} bữa (${p.sel.map(o=>ddmm(o.day)).join(", ")})\nNội dung CK: ${info}`)) return;
+    b.disabled=true; const f=claimFields(info), wb=writeBatch(fs); p.sel.forEach(o=>wb.update(doc(fs,"days",o.day,"orders",S.uid),f)); await wb.commit();
+    S.payOpen=null; S.payOff=null; S.payInfo=null; toast(`Đã báo admin là bạn đã chuyển ${money(p.total)} (${p.sel.length} bữa)`); render();
   }
+  else if(act==="payUnclaim"){
+    const day=b.dataset.day; if(!isDayKey(day) || !confirm(`Huỷ báo đã chuyển khoản bữa ${dateLabel(day)}?`)) return;
+    b.disabled=true; await updateDoc(doc(fs,"days",day,"orders",S.uid),{paidClaim:false,claimInfo:deleteField(),claimAt:deleteField()}); toast("Đã huỷ báo chuyển khoản"); render();
+  }
+  else if(act==="payInfoReset"){ S.payInfo=null; render(); }
   else if(act==="goPay"){ S.tab="me"; R.ym=ymOf(vnNow().key); if(S.isAdmin) R.scope="me"; render(); setTimeout(()=>$("#payCard")?.scrollIntoView({behavior:"smooth",block:"center"}),400); }
   else if(act==="repXlsx"){ await monthXlsx(); }
   else if(act==="openSurvey"){ openSurvey(); }
@@ -919,7 +965,7 @@ async function meClick(act,b){
     if(!S.cart[id]){ S.cart[id]=1; S.cartDirty=true; } render();
   }
 }
-const ME_ACTS = new Set(["signOut","payToggle","payClaim","payClaimAll","goPay","repMonth","repScope","repReload","repXlsx","openSurvey","survPick","cancelSurvey","saveSurvey","askAI","hideSurveyAsk","suggestPick","autoToggle","autoSet","goAuto"]);
+const ME_ACTS = new Set(["signOut","payToggle","payClaim","payClaimAll","payUnclaim","payInfoReset","goPay","repMonth","repScope","repReload","repXlsx","openSurvey","survPick","cancelSurvey","saveSurvey","askAI","hideSurveyAsk","suggestPick","autoToggle","autoSet","goAuto"]);
 
 /* ---------- summary tab ---------- */
 function aggregate(){
@@ -1077,6 +1123,15 @@ function unpaidPeople(){
   }
   return Object.values(by).sort((a,b)=>b.total-a.total);
 }
+/* Các lần báo đã chuyển của một người: bữa chuyển cùng lần có chung claimAt (báo kiểu cũ, chưa có claimAt, gộp chung một nhóm) */
+function claimGroups(uid){
+  const g={};
+  for(const o of priced((S.unpaid||[]).filter(o=>o.uid===uid && o.paidClaim && o.total>0))){
+    const k=String(+o.claimAt||0), x=g[k]||(g[k]={key:k,at:+o.claimAt||0,info:String(o.claimInfo||""),days:[],total:0,paths:[]});
+    x.days.push(o.day); x.total+=o.total; x.paths.push(o.path);
+  }
+  return Object.values(g).sort((a,b)=>a.at-b.at).map(x=>({...x,days:x.days.sort()}));
+}
 function debtAdminPanel(){
   const ppl=unpaidPeople(), sum=ppl.reduce((a,p)=>a+p.total,0);
   const sub=S.unpaidErr?"Chưa tải được: cần deploy firestore.indexes.json":ppl.length?`${ppl.length} người · ${money(sum)}`:"Không ai nợ";
@@ -1084,9 +1139,23 @@ function debtAdminPanel(){
   h+=`<p class="field">Chưa trả (62 ngày gần nhất)</p>`;
   h+=ppl.length?`<ul class="people">${ppl.map(p=>`<li class="person"><span class="av" aria-hidden="true">${esc(p.name.trim().split(/\s+/).pop().charAt(0).toUpperCase())}</span><b>${esc(p.name)}</b><span class="r num"><b>${money(p.total)}</b></span>
       <small>${p.n} bữa: ${p.days.sort().map(ddmm).join(", ")}${p.claim?` · ${p.claim} bữa báo đã chuyển`:""}${p.bad?` · <span class="owe">⚠️ ${p.bad} bữa ghi sai giá, đã tính lại theo menu</span>`:""}</small>
-      <span class="act"><span class="chip no">Chưa trả</span><button class="btn small press" data-act="settleUser" data-uid="${esc(p.uid)}">Đã nhận đủ</button></span></li>`).join("")}</ul>`
+      ${claimGroups(p.uid).map(c=>`<div class="claim"><p><b>🕓 Báo đã chuyển <span class="num">${money(c.total)}</span></b>${c.at?` <small>· ${esc(timeLabel(c.at))}</small>`:""}<br>
+        <small>${c.days.length} bữa: ${c.days.map(ddmm).join(", ")}${c.info?` · ND: <b class="num">${esc(c.info)}</b>`:""}</small></p>
+        <span class="claim-btns"><button class="btn small press" data-act="claimOk" data-uid="${esc(p.uid)}" data-k="${esc(c.key)}">✓ Đã nhận</button>
+        <button class="btn ghost small press" data-act="claimNo" data-uid="${esc(p.uid)}" data-k="${esc(c.key)}">Chưa nhận được</button></span></div>`).join("")}
+      <span class="act"><span class="chip ${p.claim===p.n?"wait":"no"}">${p.claim===p.n?"Chờ xác nhận":"Chưa trả"}</span><button class="btn ghost small press" data-act="settleUser" data-uid="${esc(p.uid)}">Đã nhận đủ ${money(p.total)}</button></span></li>`).join("")}</ul>`
     :`<p class="hint">Mọi người đã trả hết.</p>`;
   return h+`</div></details>`;
+}
+// Admin xác nhận / từ chối một lần báo chuyển khoản (theo nhóm claimAt)
+async function claimAnswer(uid,key,ok){
+  await loadMenus((S.unpaid||[]).filter(o=>o.uid===uid).map(o=>o.day));
+  const c=claimGroups(uid).find(x=>x.key===key); if(!c) return;
+  const name=S.users[uid]?.name||"người này", days=c.days.map(ddmm).join(", ");
+  if(!confirm(ok?`Xác nhận đã nhận ${money(c.total)} của ${name} cho ${c.days.length} bữa (${days})?`
+    :`Báo ${name} là chưa nhận được ${money(c.total)} (${days})? Các bữa này sẽ quay về "chưa trả".`)) return;
+  const wb=writeBatch(fs); c.paths.forEach(path=>wb.update(doc(fs,path),ok?{paid:true}:{paidClaim:false,claimNo:true})); await wb.commit();
+  toast(ok?`Đã xác nhận ${money(c.total)} của ${name}`:`Đã báo ${name} là chưa nhận được tiền`);
 }
 async function settleUser(uid){
   const mine=(S.unpaid||[]).filter(o=>o.uid===uid);
@@ -1284,6 +1353,7 @@ $("#view").addEventListener("input",e=>{
   if(t.id==="survNote" && S.survey){ S.survey.note=t.value; }
   if(t.closest(".edit-row")){ const i=+t.closest(".edit-row").dataset.i, f=t.dataset.f; S.draft.items[i][f]= f==="price"?(+t.value||0):t.value; S.editing=true; }
   if(t.id==="remindTpl"){ onRemindInput(); }
+  if(t.id==="payInfo"){ S.payInfo=t.value; const p=paySel(), box=$("#payAllBox"); if(box) box.innerHTML=payBlock(p.total,payInfoNow(p)); pending=true; }
   if(t.id==="menuNote"){ S.draft.note=t.value; S.editing=true; }
   if(t.id==="menuDay" && isDayKey(t.value)){
     // Đổi ngày menu: giờ chốt dời theo (giữ nguyên giờ)
@@ -1300,6 +1370,8 @@ $("#view").addEventListener("change",async e=>{
   const t=e.target;
   if(t.dataset.s){ S.setDraft[t.dataset.s]=t.type==="checkbox"?t.checked:t.value.trim(); S.setDirty=true; }
   if(t.id==="autoMaxIn" && hasPrefs()){ const k=Math.round(+t.value||0); if(k>=0 && k<=1000){ await autoSave({autoMax:k*1000}).catch(handleErr); toast(k?`Mỗi món tối đa ${k}k`:"Không giới hạn giá"); } return; }
+  if(t.id==="payInfo"){ t.value=payInfoNow(paySel()); S.payInfo=t.value; return; }
+  if(t.dataset.payday){ (S.payOff||(S.payOff=new Set()))[t.checked?"delete":"add"](t.dataset.payday); render(); return; }
   if(t.id==="bankApp"){ lsSet("bankApp",t.value||null); S.pickBankApp=false; render(); return; }
   if(t.id==="scanIn" && t.files?.[0]){ const f=t.files[0]; t.value=""; await scanMenuImage(f); return; }
   if(t.id==="imgIn"){
@@ -1321,7 +1393,7 @@ $("#view").addEventListener("click",async e=>{
     else if(ME_ACTS.has(act)){ await meClick(act,b); }
     else if(act==="signIn"){ await doSignIn(); }
     else if(act==="goAdmin"){ S.tab="admin"; render(); }
-    else if(act==="claimPaid"){ await updateDoc(orderRef(S.uid),{paidClaim:true}); toast("Đã báo admin là bạn đã chuyển khoản"); }
+    else if(act==="claimPaid"){ await updateDoc(orderRef(S.uid),claimFields(dayInfo(dayKey()))); toast("Đã báo admin là bạn đã chuyển khoản"); }
     else if(act==="cancel"){ if(confirm(`Huỷ đơn ${dayWord(dayKey())}?`)){ await deleteDoc(orderRef(S.uid)); S.cartDirty=false; toast("Đã huỷ đơn"); } }
     else if(act==="copyAcc"){ copy(S.settings?.accountNo||""); }
     else if(act==="copyInfo"){ copy(b.dataset.v||""); }
@@ -1329,6 +1401,7 @@ $("#view").addEventListener("click",async e=>{
     else if(act==="openPay"){ if(!b.dataset.auto) copy(b.dataset.v||""); }
     else if(act==="saveQr"){ saveQr(b); }
     else if(act==="settleUser"){ await settleUser(b.dataset.uid); }
+    else if(act==="claimOk"||act==="claimNo"){ b.disabled=true; try{ await claimAnswer(b.dataset.uid,b.dataset.k,act==="claimOk"); } finally{ b.disabled=false; } }
     else if(act==="pickBankApp"){ S.pickBankApp=true; render(); }
     else if(act==="csv"){ await downloadCsv(); }
     else if(act==="copyStore"){ copy(storeMessage()); }

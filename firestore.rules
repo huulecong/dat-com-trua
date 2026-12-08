@@ -147,7 +147,11 @@ service cloud.firestore {
     match /days/{day}/orders/{uid} {
       function valid() {
         let d = request.resource.data;
-        return d.keys().hasOnly(['name', 'items', 'note', 'total', 'at', 'paidClaim', 'paid', 'uid', 'auto'])
+        return d.keys().hasOnly(['name', 'items', 'note', 'total', 'at', 'paidClaim', 'paid', 'uid', 'auto', 'claimInfo', 'claimAt', 'claimNo'])
+          // Báo đã chuyển khoản: nội dung CK, lúc báo (các bữa trả gộp chung một claimAt), claimNo = admin báo chưa nhận được
+          && d.get('claimInfo', '') is string && d.get('claimInfo', '').size() <= 50
+          && d.get('claimAt', 0) is int
+          && d.get('claimNo', false) is bool
           && d.get('auto', false) is bool  // auto = Worker tự đặt theo khảo sát
           && d.get('uid', uid) == uid  // uid để tìm công nợ của từng người (truy vấn collection group)
           && d.name is string && d.name.size() <= 100
@@ -166,11 +170,13 @@ service cloud.firestore {
               && request.resource.data.items == resource.data.items
               && request.resource.data.total == resource.data.total);
       }
-      // Sau giờ chốt vẫn được bấm "Tôi đã chuyển khoản"
+      // Sau giờ chốt vẫn được bấm "Tôi đã chuyển khoản" (kèm nội dung CK) hoặc huỷ lần báo đang chờ admin xác nhận.
+      // Dấu "admin chưa nhận được" (claimNo) chỉ mất khi người dùng báo chuyển lại.
       function onlyPaidClaim() {
         return resource != null
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidClaim'])
-          && request.resource.data.paidClaim == true;
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidClaim', 'claimInfo', 'claimAt', 'claimNo'])
+          && (request.resource.data.paidClaim == true || resource.data.paidClaim == true)
+          && request.resource.data.get('claimNo', false) == false;
       }
       function mine() { return isMember() && request.auth.uid == uid; }
 
